@@ -1,14 +1,18 @@
 use std::collections::HashMap;
+use std::fmt::Display;
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use cgmath::vec3;
+use noise::{NoiseFn, Simplex};
 
-#[repr(packed, C)]
+#[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
 pub struct SvtNode64 {
     bits: u32,      // Combines IsLeaf and ChildPtr
-    child_mask: u64,
+    child_mask_1: u32,
+    child_mask_2: u32,
+    _pad:u32,
 }
 
 impl SvtNode64 {
@@ -25,28 +29,36 @@ impl SvtNode64 {
         }
     }
     fn empty() -> Self{
-        Self { bits: 0, child_mask: 0 }
+        Self { bits: 0, child_mask_1: 0, child_mask_2: 0 , _pad:0}
     }
 
     // Getters and setters for ChildPtr (31 bits)
-    fn child_ptr(&self) -> u32 {
+    pub fn child_ptr(&self) -> u32 {
         self.bits >> 1
     }
 
-    fn set_child_ptr(&mut self, ptr: u32) {
+    pub fn set_child_ptr(&mut self, ptr: u32) {
         self.bits = (self.bits & 1) | (ptr << 1);
     }
 
     // ChildMask accessors (64 bits)
     fn child_mask(&self) -> u64 {
-        self.child_mask
+        (self.child_mask_1 as u64) << 32 | self.child_mask_2 as u64 
     }
 
     fn set_child_mask(&mut self, mask: u64) {
-        self.child_mask = mask;
+        self.child_mask_1 = (mask >> 32) as u32;
+        self.child_mask_2 = (mask & !0u32 as u64) as u32;
+        
+
     }
 }
 
+impl std::fmt::Display for SvtNode64 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SvtNode64 {{ is_leaf: {}, child_ptr: {}, bitmask: {:#b} }}", self.is_leaf(), self.child_ptr(), self.child_mask())
+    }
+}
 
 pub struct LinearIndexer3D {
     shift_xz: i32,
@@ -160,7 +172,7 @@ impl LinearIndexer3D {
 
 
 #[derive(Debug)]
-struct Brick{
+pub struct Brick{
     voxels: [u8; 8*8*8]
 }
 
@@ -171,7 +183,7 @@ pub struct World {
 }
 impl World {
     pub fn new() -> Self{
-        let world_indexer = LinearIndexer3D::new(8, 4, false);
+        let world_indexer = LinearIndexer3D::new(12, 4, false);
         let brick_indexer = LinearIndexer3D::new(3, 3, false);
         let bricks = HashMap::new();
         //let bricks = Vec::new();
@@ -182,46 +194,118 @@ impl World {
             brick_indexer
         }
     }
-    pub fn generate_default(&mut self){
-        let mut brick1 = Brick { 
-            voxels: [0u8; 512]
-        };
+    pub fn generate_default(&mut self) {
+        println!("Scaling up to 'unreasonable' territory. Don't blame me if this is slow.");
+
+        let noise_generator = Simplex::new(1337);
+
+        // --- YOUR NEW TOY ---
+        let world_size_in_bricks = 100;
+        // -------------------
+
+        let world_size_in_voxels = world_size_in_bricks * 8;
+
+        // --- Parameters are now relative to the world size ---
+        let island_center = vec3(
+            world_size_in_voxels / 2,
+            world_size_in_voxels / 3, // Let's not put it in the middle of the Y axis
+            world_size_in_voxels / 2
+        );
+        let island_size = vec3(
+            (world_size_in_voxels as f32 * 0.4) as i32,
+            (world_size_in_voxels as f32 * 0.15) as i32,
+            (world_size_in_voxels as f32 * 0.4) as i32,
+        );
         
-        // Fill a 4x4x4 corner pattern in the 8x8x8 brick
-        // This will create a predictable child mask: first 16 bits set (4x4 base layer)
-        for y in 0..4 {
-            for x in 0..4 {
-                for z in 0..4 {
-                    let idx = self.brick_indexer.get_index(vec3(x, y, z));
-                    brick1.voxels[idx] = 42; // some non-zero value
+        let crater_center = vec3(
+            island_center.x + island_size.x / 4,
+            island_center.y + island_size.y / 3,
+            island_center.z
+        );
+        let crater_radius = (island_size.x as f32 * 0.4) as i32;
+        let crater_radius_sq = crater_radius * crater_radius;
+        // ----------------------------------------------------
+
+        let noise_scale = 0.05;
+
+        for brick_x in 1..world_size_in_bricks {
+            for brick_y in 1..world_size_in_bricks {
+                for brick_z in 1..world_size_in_bricks {
+                    let mut brick = Brick { voxels: [0u8; 512] };
+                    let mut brick_is_not_empty = false;
+
+                    for lx in 0..8 {
+                        for ly in 0..8 {
+                            for lz in 0..8 {
+                                let world_pos = vec3(
+                                    (brick_x * 8 + lx) as i32,
+                                    (brick_y * 8 + ly) as i32,
+                                    (brick_z * 8 + lz) as i32,
+                                );
+
+                                // --- Carve out the crater first ---
+                                let dist_sq =
+                                    (world_pos.x - crater_center.x).pow(2) +
+                                    (world_pos.y - crater_center.y).pow(2) +
+                                    (world_pos.z - crater_center.z).pow(2);
+
+                                if dist_sq < crater_radius_sq {
+                                    continue;
+                                }
+
+                                // --- Generate the island shape ---
+                                // Wat?
+                                let normalized_dist = vec3(
+                                    ((world_pos.x - island_center.x) as f32 / island_size.x as f32),
+                                    ((world_pos.y - island_center.y) as f32 / island_size.y as f32),
+                                    ((world_pos.z - island_center.z) as f32 / island_size.z as f32),
+                                );
+                                
+                                let falloff = normalized_dist.x.powi(2) +
+                                              normalized_dist.y.powi(2) +
+                                              normalized_dist.z.powi(2);
+                                if falloff > 1.0 {
+                                    continue;
+                                }
+                                
+                                let noise_val = noise_generator.get([
+                                    world_pos.x as f64 * noise_scale,
+                                    world_pos.y as f64 * noise_scale,
+                                    world_pos.z as f64 * noise_scale,
+                                ]);
+
+                                if noise_val > (falloff.sqrt() as f64 * 0.8 - 0.2) {
+                                    let idx = self.brick_indexer.get_index(vec3(lx, ly, lz));
+                                    brick.voxels[idx] = 1;
+                                    brick_is_not_empty = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if brick_is_not_empty {
+                        let brick_world_pos = vec3(brick_x, brick_y, brick_z);
+                        let pos_idx = self.world_indexer.get_index(brick_world_pos);
+                        self.bricks.insert(pos_idx, brick);
+                    }
                 }
             }
         }
-
-        println!("{brick1:?}");
-        // The rest stays 0 - this will test your mask and left_pack properly
-        
-        // Brick at world pos (8,0,0) - sparse pattern for mask testing
-        let mut brick2 = Brick { 
-            voxels: [0u8; 512]
-        };
-        
-        // Just a few scattered voxels to get a non-contiguous mask
-        brick2.voxels[0] = 1;      // (0,0,0)
-        brick2.voxels[63] = 2;     // (7,0,7) - edge case
-        brick2.voxels[256] = 3;    // (0,4,0) - middle layer
-        brick2.voxels[511] = 4;    // (7,7,7) - opposite corner
-        
-        println!("{brick2:?}");
-        // Convert world positions to hashmap keys
-        let pos1_idx = self.world_indexer.get_index(vec3(0, 0, 0));
-        let pos2_idx = self.world_indexer.get_index(vec3(1, 0, 0));
-        
-        self.bricks.insert(pos1_idx, brick1);
-        self.bricks.insert(pos2_idx, brick2);
+        println!("Generated a 50x50x50 brick volume. Hope you have a fire extinguisher nearby.");    
     }
-    fn get(&self, pos: Vector3<i32>) -> Option<&Brick>{
+
+
+    pub fn mock_world(&mut self){
+        let mut brick = Brick {voxels: [0;512]};
+        brick.voxels[2] = 1;
+        self.set(vec3(0, 0, 1), brick);
+    }
+    pub fn get(&self, pos: Vector3<i32>) -> Option<&Brick>{
         self.bricks.get(&self.world_indexer.get_index(pos))
+        
+    }
+    pub fn set(&mut self, pos: Vector3<i32>, brick: Brick){
+        self.bricks.insert(self.world_indexer.get_index(pos), brick);
         
     }
 }
@@ -258,8 +342,7 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
     let mut node = SvtNode64::empty();
     if scale == 2{
         assert!((pos.x | pos.y | pos.z) % 4 == 0);
-        let shifted = vec3(pos.x<<3, pos.y<<3, pos.z<<3);
-
+        let shifted = vec3(pos.x>>3, pos.y>>3, pos.z>>3);
         let brick_opt = world.get(shifted);
         if let Some(brick) = brick_opt {
             let mut temp = AlignedTemp([0;64]);
@@ -267,11 +350,14 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
                 let ofset = world.brick_indexer.get_index(vec3(pos.x, pos.y + (i>>4 & 3), pos.z + (i>>2 & 3)));
                 temp.0[i as usize..i as usize +4].copy_from_slice(&brick.voxels[ofset..ofset+4]);
             }
+            println!("idx: {}, brick_pos: {:?}", world.world_indexer.get_index(shifted), shifted);
             node.set_is_leaf(true);
             node.set_child_mask(pack_bits64(&temp.0));
             let end = left_pack(&mut temp, node.child_mask());
+            println!("{end}");
             node.set_child_ptr(leaf_data.len().try_into().unwrap());
             leaf_data.extend_from_slice(&temp.0[0..end]);
+            println!("{node}");
             return node;
         }
         else {
@@ -279,48 +365,55 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
         }
     }
     scale -= 2;
+    let child_ptr_start = node_pool.len();
     let mut children: Vec<SvtNode64> = Vec::new();
 
     for i in 0..64 {
+        #[allow(clippy::identity_op)]
         let child_pos = vec3(
-            (i) & 3,
+            (i >> 0) & 3,
             (i >> 4) & 3,
             (i >> 2) & 3,
         );
         let shifted = vec3(child_pos.x<<scale, child_pos.y<<scale, child_pos.z<<scale);
+        if pos.y + shifted.y > 1 << world.world_indexer.shift_y { continue;}
         let child = generate_tree(node_pool, leaf_data, world, scale, pos + (shifted));
         if child.child_mask() != 0 {
             node.set_child_mask(node.child_mask() | 1u64 << i);
+    println!("{node}");
             children.push(child);
         }
     }
-    node.set_child_ptr(node_pool.len().try_into().unwrap());
+    node.set_child_ptr((node_pool.len() + 1).try_into().unwrap());
     node_pool.append(&mut children);
 
     node
 }
 
-pub fn test_tree_builder() {
-    let mut node_pool = Vec::new();
-    let mut leaf_data = Vec::new();
-    let mut world = World::new();
-    world.generate_default();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mock_world() -> World{
+        let mut brick = Brick {voxels: [0;512]};
+        brick.voxels[2] = 1;
+        let mut world = World::new();
+        world.set(vec3(0, 0, 1), brick);
+        world
+    }
 
-    // Test first brick leaf
-    let leaf_node1 = generate_tree(&mut node_pool, &mut leaf_data, &world, 4, vec3(0,0,0));
-    println!("{:#?}", leaf_data);
+    #[test]
+    fn test_simple_tree() {
+        let mut node_pool = vec![];
+        let mut leaf_pool = vec![];
+        let mut world = World::new();
+        world.generate_default();
+        let root = generate_tree(&mut node_pool, &mut leaf_pool, &world, 8, vec3(0, 0,0));
+        node_pool.insert(0, root);
+        println!("nodes:");
+        for node in &node_pool{
+            println!("{node}");
+        }
+        assert_eq!(node_pool.len(), 8);
+    }
 
-    // Should have mask with exactly 16 bits set, leaf_data.len() == 16
-    //assert_eq!(leaf_data.len(), 16);
-    //assert_eq!(leaf_node1.child_mask().count_ones(), 16u32);
-
-    // Test second brick
-    //leaf_data.clear();
-    //let leaf_node2 = generate_tree(&mut node_pool, &mut leaf_data, &world, 2, IVec3::new(8,0,0));
-    //println!("Leaf 2 - mask: {:b}, ptr: {}, is_leaf: {}", 
-    //    leaf_node2.child_mask(), leaf_node2.child_ptr(), leaf_node2.is_leaf());
-
-    // Should have exactly 4 bits set, leaf_data.len() == 4
-    //assert_eq!(leaf_data.len(), 4);
-    //assert_eq!(leaf_node2.child_mask().count_ones(), 4u32);
 }

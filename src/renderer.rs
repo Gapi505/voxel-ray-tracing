@@ -1,17 +1,14 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{perspective, vec3, Deg, EuclideanSpace, InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
+use cgmath::{perspective, vec2, vec3, Deg, EuclideanSpace, InnerSpace, Matrix4, MetricSpace, Point3, Rad, Rotation3, SquareMatrix, Vector3, Vector4, VectorSpace};
 use wgpu::util::DeviceExt;
 use winit::{
-    application::ApplicationHandler,
-    event::{KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, PhysicalKey},
-    window::{Window, WindowId},
+    application::ApplicationHandler, dpi::{PhysicalPosition, PhysicalSize, Position}, event::{DeviceEvent, KeyEvent, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowId}
 };
 
 use crate::voxeltree;
+use std::time::{Instant, Duration};
 
 struct State {
     surface: wgpu::Surface<'static>,
@@ -28,12 +25,18 @@ struct State {
     world: voxeltree::World,
     node_pool: Vec<voxeltree::SvtNode64>,
     leaf_pool: Vec<u8>,
+    camera: Camera,
+    
+    last_frame_time: Instant,
+
+
     window: Arc<Window>,
 }
 
 impl State {
     pub async fn new(window: Arc<Window>) -> anyhow::Result<Self> {
         let size = window.inner_size();
+        
 
         // The instance is a handle to our GPU
         // BackendBit::PRIMARY => Vulkan + Metal + DX12 + Browser WebGPU
@@ -138,6 +141,19 @@ impl State {
         let node_pool = Vec::new();
         let leaf_pool = Vec::new();
 
+        let camera = Camera::new(
+            Vector3::new(1.0, 1.0, 1.0),
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            90.0,  // Now clearly degrees
+            0.001, 
+        ); 
+        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
+        let c = vec2(config.width as f64, config.height as f64) /2.0;
+        let _ = window.set_cursor_position(PhysicalPosition::new(c.x, c.y));
+
+        let last_frame_time = Instant::now();
+
         Ok(Self {
             surface,
             device,
@@ -153,6 +169,10 @@ impl State {
             world,
             node_pool,
             leaf_pool,
+            camera,
+
+            last_frame_time,
+
             window,
         })
     }
@@ -202,21 +222,11 @@ impl State {
             ..Default::default()
         });
 
-        let mut camera = Camera::new(
-            Vector3::new(0.0, 5.0, 10.0),
-            Vector3::new(0.0, 0.0, 0.0),
-            Vector3::new(0.0, 1.0, 0.0),
-            60.0,  // Now clearly degrees
-            self.config.width as f32 / self.config.height as f32,
-            0.1, 
-            1000.0
-        );
-
         let scene_params = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Scene Params"),
-                contents: bytemuck::cast_slice(&camera.as_shader_data()),
+                contents: bytemuck::cast_slice(&[self.camera.as_shader_data()]),
                 usage: wgpu::BufferUsages::STORAGE,
             });
         let node_pool = self
@@ -233,6 +243,8 @@ impl State {
                 contents: bytemuck::cast_slice(self.leaf_pool.as_slice()),
                 usage: wgpu::BufferUsages::STORAGE,
             });
+        //println!("Node pool: {:?}", self.node_pool);
+        //println!("Leaf pool: {:?}", self.leaf_pool);
 
         let scene_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Scene Bind group"),
@@ -346,25 +358,66 @@ impl State {
         output.present();
         Ok(())
     }
-    fn handle_key(&self, event_loop: &ActiveEventLoop, code: KeyCode, is_pressed: bool) {
+    fn handle_key(&mut self, event_loop: &ActiveEventLoop, code: KeyCode, is_pressed: bool) {
+        let mut move_input = self.camera.move_input;
         #[allow(clippy::single_match)]
         match (code, is_pressed) {
             (KeyCode::Escape, true) => event_loop.exit(),
+            (KeyCode::KeyW, true) => {move_input.z += 1.0},
+            (KeyCode::KeyW, false) => {move_input.z -= 1.0},
+            (KeyCode::KeyS, true) => {move_input.z -= 1.0},
+            (KeyCode::KeyS, false) => {move_input.z += 1.0},
+            (KeyCode::KeyA, true) => {move_input.x -= 1.0},
+            (KeyCode::KeyA, false) => {move_input.x += 1.0},
+            (KeyCode::KeyD, true) => {move_input.x += 1.0},
+            (KeyCode::KeyD, false) => {move_input.x -= 1.0},
+            (KeyCode::ShiftLeft, true) => {move_input.y -= 1.0},
+            (KeyCode::ShiftLeft, false) => {move_input.y += 1.0},
+            (KeyCode::Space, true) => {move_input.y += 1.0},
+            (KeyCode::Space, false) => {move_input.y -= 1.0},
+            (KeyCode::KeyF, true) => {self.window.set_cursor_grab(winit::window::CursorGrabMode::None).unwrap()}
             _ => {}
         }
+        self.camera.move_input = vec3(
+            move_input.x.clamp(-1.0, 1.0),
+            move_input.y.clamp(-1.0, 1.0),
+            move_input.z.clamp(-1.0, 1.0),
+        );
     }
+    fn handle_mouse(&mut self, dx:f64, dy:f64) {
+        let sensitivity = 0.005;  // Tune for your sim—rads per pixel
+        let yaw = -(dx as f32) * sensitivity;
+        let pitch = -(dy as f32) * sensitivity;  // Negative for natural look-up
+        
+        self.camera.rotate_free(yaw, pitch);
+    }
+
     fn update(&mut self) {
+        let now = Instant::now();
+        let dt = now - self.last_frame_time;
+        self.last_frame_time = now;
+
         if !self.is_tree_generated {
             self.world.generate_default();
-            voxeltree::generate_tree(
+            let root = voxeltree::generate_tree(
                 &mut self.node_pool,
                 &mut self.leaf_pool,
                 &self.world,
-                4,
+                12,
                 vec3(0, 0, 0),
             );
+            //root.set_child_ptr(root.child_ptr()+1);
+            self.node_pool.insert(0, root);
+            println!("{root}");
+            println!("Node pool:");
+            for node in &self.node_pool{
+                println!("{node}")
+            }
+            println!("{:?}", self.leaf_pool);
             self.is_tree_generated = true;
         }
+        self.camera.update(dt.as_secs_f32());
+        println!("{:?}, {:?}", self.camera.origin, self.camera.forward);
     }
 }
 
@@ -428,122 +481,164 @@ impl ApplicationHandler<State> for App {
                     },
                 ..
             } => state.handle_key(event_loop, code, key_state.is_pressed()),
+            WindowEvent::Focused(focused) => { match focused {
+                true => {
+                    let _ = state.window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
+                    let c = vec2(state.config.width as f64, state.config.height as f64) /2.0;
+                    let _ = state.window.set_cursor_position(PhysicalPosition::new(c.x, c.y));
+                },
+
+                false => {let _  = state.window.set_cursor_grab(winit::window::CursorGrabMode::None);},
+            }}
+            _ => {}
+        }
+    }
+    fn device_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _device_id: winit::event::DeviceId,
+            event: DeviceEvent,
+        ) {
+        let state = match &mut self.state {
+            Some(canvas) => canvas,
+            None => return,
+        };
+        #[allow(clippy::single_match)]
+        match event {
+            DeviceEvent::MouseMotion { delta: (dx, dy) } => { state.handle_mouse(dx, dy);}
             _ => {}
         }
     }
 }
 
 
-#[derive(Clone, Copy, Debug)]
+
+#[derive(Copy, Clone)]
+
 pub struct Camera {
-    pub eye: Point3<f32>,        // World position
-    pub target: Point3<f32>,     // Look-at point
-    pub up: Vector3<f32>,        // Up vector  
-    pub fov_y: f32,              // Vertical FOV in radians
-    pub aspect: f32,             // Width/height ratio
-    pub near: f32,               // Near plane
-    pub far: f32,                // Far plane (less relevant for rays)
-    
-    // Precomputed matrices for shader
-    pub view_mat: Matrix4<f32>,
-    pub proj_mat: Matrix4<f32>, 
-    pub view_proj_mat: Matrix4<f32>,
-    pub inv_view_mat: Matrix4<f32>,
-    pub inv_proj_mat: Matrix4<f32>,
-    pub inv_view_proj_mat: Matrix4<f32>,
+    origin: Vector3<f32>,
+    forward: Vector3<f32>,
+    right: Vector3<f32>,
+    up: Vector3<f32>,
+    focal_length: f32,
+    move_input: Vector3<f32>,
+    velocity: Vector3<f32>,
+    accel: f32,
+    move_speed: f32,
 }
 
 impl Camera {
     pub fn new(eye: Vector3<f32>, target: Vector3<f32>, up: Vector3<f32>, 
-               fov_y: f32, aspect: f32, near: f32, far: f32) -> Self {
-        let eye_pt = Point3::new(eye.x, eye.y, eye.z);
-        let target_pt = Point3::new(target.x, target.y, target.z);
+               fov_y: f32, focal_plane: f32) -> Self {
+        let forward = (target - eye).normalize();
+        let right = forward.cross(up.normalize()).normalize(); 
+        let up = right.cross(forward).normalize();
         
-        // View matrix: eye -> world
-        let view_mat = Matrix4::look_at_rh(eye_pt, target_pt, up);
-        
-        // Projection matrix  
-        let proj_mat = perspective(Rad::from(Deg(90.0)), aspect, near, far);
-        
-        // Combined view-projection (world -> NDC)
-        let view_proj_mat = proj_mat * view_mat;
-        
-        // Inverses (NDC -> world)
-        let inv_view_mat = view_mat.invert().expect("Singular view matrix");
-        let inv_proj_mat = proj_mat.invert().expect("Singular projection matrix");
-        let inv_view_proj_mat = view_proj_mat.invert().expect("Singular view-proj matrix");
+        let focal_length = focal_plane / (up.y.tan() * 2.0).atan(); // proper vertical FOV calc
+        let zero = vec3(0.0,0.0,0.0);
         
         Self {
-            eye: eye_pt,
-            target: target_pt,
+            origin: eye,
+            forward,
+            right,
             up,
-            fov_y,
-            aspect,
-            near,
-            far,
-            view_mat,
-            proj_mat,
-            view_proj_mat,
-            inv_view_mat,
-            inv_proj_mat,
-            inv_view_proj_mat,
+            focal_length,
+            move_input: zero,
+            velocity: zero,
+            accel: 1.0,
+            move_speed: 0.05,
         }
     }
-    
-    // Update if camera moves (recompute matrices)
-    pub fn update(&mut self, eye: Vector3<f32>, target: Vector3<f32>) {
-        self.eye = Point3::new(eye.x, eye.y, eye.z);
-        self.target = Point3::new(target.x, target.y, target.z);
-        self.view_mat = Matrix4::look_at_rh(self.eye, self.target, self.up);
-        self.view_proj_mat = self.proj_mat * self.view_mat;
-        self.inv_view_mat = self.view_mat.invert().unwrap();
-        self.inv_view_proj_mat = self.view_proj_mat.invert().unwrap();
-    }
-    
-    // For your WGSL: pack matrices as arrays
-    pub fn as_shader_data(&self) -> [f32; 64] {  // 4x4x4 matrices flattened
-        let mut data = [0.0f32; 64];
-        let mut idx = 0;
+    pub fn update(&mut self, dt: f32) {
+        let forward_move = self.forward * self.move_input.z * self.move_speed;
+        let right_move = self.right * self.move_input.x * self.move_speed;
+        let up_move = self.up * self.move_input.y * self.move_speed;
         
-        // InvProj (first 16)
-        for i in 0..4 {
-            for j in 0..4 {
-                data[idx] = self.inv_proj_mat[i][j];
-                idx += 1;
-            }
+        let target_velocity = forward_move + right_move + up_move;
+        
+        let accel_this_frame = self.accel * dt;
+        self.velocity = self.velocity.lerp(target_velocity, accel_this_frame);
+        
+        self.origin += self.velocity * dt;
+        
+        let input_magnitude = self.move_input.magnitude();
+        if input_magnitude < 0.1 {
+            self.velocity *= 0.9f32.powf(dt * 50.0); // Quick stop
         }
         
-        // InvView (next 16) 
-        for i in 0..4 {
-            for j in 0..4 {
-                data[idx] = self.inv_view_mat[i][j];
-                idx += 1;
-            }
-        }
+    }
+    pub fn rotate(&mut self, yaw: f32, pitch: f32) {
+        let yaw_quat = cgmath::Quaternion::from_axis_angle(
+            cgmath::Vector3::unit_y(), cgmath::Rad(yaw)
+        );
         
-        // ViewProj if needed, etc.
-        data
+        let pitch_quat = cgmath::Quaternion::from_axis_angle(
+            self.right,  // Current local right for pitch
+            cgmath::Rad(pitch.clamp(-1.52, 1.52))  // ~±87°
+        );
+        
+        let combined = yaw_quat * pitch_quat;
+        self.forward = (combined * self.forward).normalize();
+        
+        self.recompute_basis();
+    }
+    pub fn rotate_free(&mut self, yaw: f32, pitch: f32) {
+        // Yaw around current UP (full 3D rotation)
+        let yaw_quat = cgmath::Quaternion::from_axis_angle(self.up, cgmath::Rad(yaw));
+        let forward = (yaw_quat * self.forward).normalize();
+        
+        // Pitch around current RIGHT (your local X)
+        let pitch_quat = cgmath::Quaternion::from_axis_angle(self.right, cgmath::Rad(pitch));
+        self.forward = (pitch_quat * forward).normalize();
+        
+        // Recompute keeps everything orthogonal
+        self.recompute_basis(); 
+    }
+
+    fn recompute_basis(&mut self) {
+        // Re-orthonormalize the frame after movement
+        // This prevents drift/rounding errors
+        self.forward = self.forward.normalize();
+        self.right = self.forward.cross(self.up).normalize();
+        self.up = self.right.cross(self.forward).normalize();
     }
     
-    // CPU-side ray generation (for testing)
-    pub fn generate_primary_ray(&self, screen_pos: (u32, u32), screen_size: (u32, u32)) -> (Point3<f32>, Vector3<f32>) {
-        let (width, height) = screen_size;
-        let (x, y) = screen_pos;
-        
-        // NDC: [-1,1] screen space
-        let ndc_x = (2.0 * (x as f32 + 0.5) / width as f32) - 1.0;
-        let ndc_y = 1.0 - (2.0 * (y as f32 + 0.5) / height as f32);  // Y flip for Vulkan
-        
-        // Unproject far plane (z=1 in clip space) 
-        let ndc = Vector4::new(ndc_x, ndc_y, 1.0, 1.0);  // Far plane
-        let eye_space = self.inv_proj_mat * ndc;
-        let dir_eye = Vector3::new(eye_space.x, eye_space.y, eye_space.z).normalize() / eye_space.w;
-        
-        // Transform to world space
-        let dir_world = (self.inv_view_mat * Vector4::new(dir_eye.x, dir_eye.y, dir_eye.z, 0.0)).truncate();
-        let pos_world = self.eye.to_vec();  // Camera position for primary rays
-        
-        (self.eye, dir_world.normalize())
+    #[allow(private_interfaces)]
+    pub fn as_shader_data(&self) -> CameraUniform{  // 5 vec3<f32> = 15 + padding to 16-byte align
+        CameraUniform::from_camera(self)
+    }
+}
+
+/*
+struct CameraParams {
+    origin: vec3<f32>,      4
+    forward: vec3<f32>,     4
+    right: vec3<f32>,       4
+    up: vec3<f32>,          4
+    focal_length: f32,      1
+}
+*/
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct CameraUniform{
+    origin: [f32;4],
+    forward: [f32;4],
+    right: [f32;4],
+    up: [f32;4],
+    focal_length: f32,
+    pad: [f32;3],
+}
+impl CameraUniform {
+    fn from_camera(camera: &Camera) -> Self {
+        Self { 
+            origin: camera.origin.extend(0.0).into(),
+            forward: camera.forward.extend(0.0).into(),
+            right: camera.right.extend(0.0).into(),
+            up: camera.up.extend(0.0).into(),
+            focal_length: camera.focal_length,
+            pad: [0.0;3]
+        }
+
     }
 }
 
