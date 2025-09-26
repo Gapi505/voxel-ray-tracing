@@ -1,0 +1,237 @@
+use std::{collections::HashMap, sync::{Arc, Mutex}};
+
+use bytemuck::{Pod, Zeroable};
+use cgmath::{vec3, Vector3};
+use fastnoise_lite::{FastNoiseLite, NoiseType};
+
+use rayon::prelude::*;
+
+use crate::voxeltree::{LinearIndexer3D};
+
+
+#[derive(Clone, Copy, Debug)]
+pub struct Material {
+    color: Vector3<f32>,
+    emmision: Vector3<f32>,
+    roughness: f32,
+}
+impl Material {
+    fn new() -> Self{
+        Self{
+            color: vec3(1.0, 0.0, 1.0),
+            emmision: vec3(0.0, 0.0, 0.0),
+            roughness: 1.0
+        }
+    }
+
+    fn with_color(&mut self, color: Vector3<f32>) -> Self{
+        self.color = color;
+        *self
+    }
+    fn with_emmision(&mut self, color: Vector3<f32>, strength: f32) -> Self{
+        self.emmision = color * strength;
+        self.color = vec3(1.0, 1.0, 1.0);
+        *self
+    }
+
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct MaterialGPU {
+    color: [f32;4],
+    emmision: [f32;4],
+    roughness: f32,
+    _pad: [f32;3]
+}
+impl From<Material> for MaterialGPU{
+    fn from(value: Material) -> Self {
+        Self {
+            color: value.color.extend(1.0).into(),
+            emmision: value.emmision.extend(1.0).into(),
+            roughness: value.roughness,
+            _pad: [0.;3]
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, Copy)]
+pub struct Brick{
+    pub(crate) voxels: [u8; 8*8*8]
+}
+
+pub struct World {
+    pub bricks: HashMap<usize, Brick>,
+    pub palette: Vec<Material>,
+    pub world_indexer: LinearIndexer3D,
+    pub brick_indexer: LinearIndexer3D,
+}
+impl World {
+    pub fn new() -> Self{
+        let world_indexer = LinearIndexer3D::new(12, 8, false);
+        let brick_indexer = LinearIndexer3D::new(3, 3, false);
+        let bricks = HashMap::new();
+        let mut palette = Vec::with_capacity(256);
+        for _ in 0..256{
+            palette.push(Material::new());
+        }
+        
+        //let bricks = Vec::new();
+
+        Self { 
+            bricks,
+            palette,
+            world_indexer,
+            brick_indexer
+        }
+    }
+    pub fn generate_default(&mut self) {
+        println!("Scaling up to 'unreasonable' territory. Don't blame me if this is slow.");
+
+        let mut noise_generator = FastNoiseLite::new();
+        // Set the noise type and seed
+        noise_generator.set_noise_type(Some(NoiseType::OpenSimplex2S)); // Or Simplex, Perlin, Worley, etc.
+        noise_generator.set_seed(Some(1337));
+
+        self.palette[1] = Material::new().with_color(vec3(0.9, 0.9, 0.9));
+        self.palette[2] = Material::new().with_emmision(vec3(0.5, 1.0, 1.0), 0.8);
+
+        println!("{:?}", self.palette.iter().take(5));
+
+        // This replaces noise_scale. FastNoiseLite's frequency is more intuitive.
+        noise_generator.set_frequency(Some(0.05)); // Adjust this value to control detail/scale
+
+        // --- YOUR NEW TOY ---
+        let world_size_in_bricks = 80;
+        // -------------------
+
+        let world_size_in_voxels = world_size_in_bricks * 8;
+
+        // --- Parameters are now relative to the world size ---
+        let island_center = vec3(
+            world_size_in_voxels / 2,
+            world_size_in_voxels / 3, // Let's not put it in the middle of the Y axis
+            world_size_in_voxels / 2
+        );
+        let island_size = vec3(
+            (world_size_in_voxels as f32 * 0.4) as i32,
+            (world_size_in_voxels as f32 * 0.15) as i32,
+            (world_size_in_voxels as f32 * 0.4) as i32,
+        );
+        
+        let crater_center = vec3(
+            island_center.x + island_size.x / 4,
+            island_center.y + island_size.y / 3,
+            island_center.z
+        );
+        let crater_radius = (island_size.x as f32 * 0.4) as i32;
+        let crater_radius_sq = crater_radius * crater_radius;
+        // ----------------------------------------------------
+
+
+        let bricks_to_be_inserted = Arc::new(Mutex::new(Vec::new()));
+
+        (0..world_size_in_bricks).into_par_iter().for_each(|brick_y| {
+            let mut plane_bricks = Vec::new();
+            for brick_x in 0..world_size_in_bricks {
+                for brick_z in 0..world_size_in_bricks {
+                    let mut brick = Brick { voxels: [0u8; 512] };
+                    let mut brick_is_not_empty = false;
+
+                    for lx in 0..8 {
+                        for ly in 0..8 {
+                            for lz in 0..8 {
+                                let world_pos = vec3(
+                                    (brick_x * 8 + lx) as i32,
+                                    (brick_y * 8 + ly) as i32,
+                                    (brick_z * 8 + lz) as i32,
+                                );
+
+                                // --- Carve out the crater first ---
+                                let dist_sq =
+                                    (world_pos.x - crater_center.x).pow(2) +
+                                    (world_pos.y - crater_center.y).pow(2) +
+                                    (world_pos.z - crater_center.z).pow(2);
+
+                                if dist_sq < crater_radius_sq {
+                                    continue;
+                                }
+
+                                // --- Generate the island shape ---
+                                // Wat?
+                                let normalized_dist = vec3(
+                                    ((world_pos.x - island_center.x) as f32 / island_size.x as f32),
+                                    ((world_pos.y - island_center.y) as f32 / island_size.y as f32),
+                                    ((world_pos.z - island_center.z) as f32 / island_size.z as f32),
+                                );
+                                
+                                let falloff = normalized_dist.x.powi(2) +
+                                              normalized_dist.y.powi(2) +
+                                              normalized_dist.z.powi(2);
+                                if falloff > 1.0 {
+                                    continue;
+                                }
+                                
+                                let noise_val = noise_generator.get_noise_3d(
+                                    world_pos.x as f32,
+                                    world_pos.y as f32 ,
+                                    world_pos.z as f32 
+                                );
+
+                                if (noise_val + 1.0)/2.0 > (falloff.sqrt() as f32 * 0.9 - 0.1) {
+                                    let idx = self.brick_indexer.get_index(vec3(lx, ly, lz));
+                                    let mat = if world_pos.x % 16 == 0 && world_pos.z % 31 == 0{
+                                        2
+                                    }else {
+                                            1
+                                        };
+                                    brick.voxels[idx] = mat;
+                                    brick_is_not_empty = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if brick_is_not_empty {
+                        let brick_world_pos = vec3(brick_x, brick_y, brick_z);
+                        let pos_idx = self.world_indexer.get_index(brick_world_pos);
+                        plane_bricks.push((pos_idx, brick));
+                    }
+                }
+            }
+            bricks_to_be_inserted.lock().unwrap().extend_from_slice(&plane_bricks);
+        });
+
+        for (k, v) in bricks_to_be_inserted.lock().unwrap().iter() {
+            self.bricks.insert(*k, *v);
+        }
+        println!("Generated a 50x50x50 brick volume. Hope you have a fire extinguisher nearby.");    
+    }
+
+
+    pub fn mock_world(&mut self){
+        let mut brick = Brick {voxels: [0;512]};
+        brick.voxels[2] = 1;
+        self.set(vec3(0, 0, 1), brick);
+    }
+    pub fn get(&self, pos: Vector3<i32>) -> Option<&Brick>{
+        self.bricks.get(&self.world_indexer.get_index(pos))
+        
+    }
+    pub fn set(&mut self, pos: Vector3<i32>, brick: Brick){
+        self.bricks.insert(self.world_indexer.get_index(pos), brick);
+        
+    }
+
+    pub fn get_palette(&self) -> [MaterialGPU; 256] {
+        let default_material = Material::new();
+
+        std::array::from_fn(|i| {
+            let mat_ref = self.palette.get(i)
+                .unwrap_or(&default_material);
+
+            MaterialGPU::from(*mat_ref)
+        })
+    }
+}

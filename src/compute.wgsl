@@ -2,11 +2,10 @@
 @group(0) @binding(1) var<storage, read> screen_size: vec2<f32>;
 
 @group(1) @binding(0) var<storage, read> camera: CameraParams;
-@group(1) @binding(1) var<storage, read> node_pool: array<SvtNode64>;
-@group(1) @binding(2) var<storage, read> leaf_pool: array<u32>;
+@group(1) @binding(1) var<storage, read> palette: array<Material>;
+@group(1) @binding(5) var<storage, read> node_pool: array<SvtNode64>;
+@group(1) @binding(6) var<storage, read> leaf_pool: array<u32>;
 
-
-const EPSILON: f32 = 0.0001;
 
 @compute
 @workgroup_size(16, 16)
@@ -15,6 +14,7 @@ fn main(
     @builtin(workgroup_id) wid: vec3<u32>
 ) {
     let texture_pos = vec2<i32>(gid.xy); 
+
     let root_node = node_pool[0];
     let first_leaf = leaf_pool[0];
 
@@ -23,44 +23,115 @@ fn main(
 
     let aspect = screen_size.x / screen_size.y;
 
+    var seed = gid.x * 133721389u + gid.y * 4206909812u;
+    seed += bitcast<u32>(camera.origin.x) | bitcast<u32>(camera.origin.y);
+    if seed == 0u{
+        seed = 1u;
+    }
+
     let uv = vec2<f32>(
         uv_centered.x * aspect, 
         uv_centered.y           
     );
-
-    var ray_origin: vec3<f32>;
-    var ray_dir: vec3<f32>;
+    let rpp = 5;
     
-    get_primary_ray(uv, &ray_origin, &ray_dir);
+    var color = vec4<f32>(0.0);
 
-    var hit = simple_ray_cast(ray_origin, ray_dir);
-    if hit.hit {
-        textureStore(output_texture, texture_pos, vec4<f32>(hit.comp_time, 1.0));
+    for (var i = 0; i < rpp; i+= 1){
+        color += ray_color(uv, &seed);
     }
-    else{
-        textureStore(output_texture, texture_pos, vec4<f32>((ray_dir + 1.0) / 2.0 * hit.comp_time, 1.0));
-    }
+    color /= f32(rpp);
+
+    textureStore(output_texture, texture_pos, color);
     //textureStore(output_texture, texture_pos, vec4<f32>(hit.comp_time, 1.0));
         //textureStore(output_texture, texture_pos, vec4<f32>(floor_scale(vec3<f32>(1.2, 1.1, 1.3), 22u) - 1., 1.0));
 }
 
-fn get_primary_ray(uv: vec2<f32>, pos: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>) {
+fn get_primary_ray(uv: vec2<f32>, pos: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, rng_seed: ptr<function, u32>) {
+    let jitter = (camera.up.xyz * rand_mod_seed(rng_seed) + camera.right.xyz * rand_mod_seed(rng_seed)) * 0.000;
+    *pos = camera.origin.xyz + jitter;
     let focal_offset = uv * camera.focal_length;
-    let plane_point = camera.origin + camera.forward * camera.focal_length + 
+    let plane_point = vec4<f32>(*pos, 0.0) + camera.forward * camera.focal_length + 
                       camera.right * focal_offset.x + camera.up * focal_offset.y;
- 
-    *pos = camera.origin.xyz;
+
     *dir = normalize(plane_point - camera.origin).xyz;
+}
+
+fn rand_mod_seed(rng_state: ptr<function, u32>) -> f32 {
+    // Dereference the pointer to work with the value
+    var state = *rng_state;
+
+    // The actual PRNG bit-magic. Don't ask, it just works.
+    // Black magic
+    state ^= (state << 13u);
+    state ^= (state >> 17u);
+    state ^= (state << 5u);
+
+    // Shove the new state back into the memory the pointer points to
+    *rng_state = state;
+
+    // Convert the glorious u32 mess into a respectable [-1.0, 1.0] float.
+    // We divide by the max u32 value to get [0, 1], then scale to [-1, 1].
+    return (f32(state) / f32(0xFFFFFFFFu));
+}
+
+
+fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
+    var ray_pos: vec3<f32>;
+    var ray_dir: vec3<f32>;
+    get_primary_ray(uv, &ray_pos, &ray_dir, rng_state);
+
+    var throughput = vec4<f32>(1.0);
+    var radiance = vec4<f32>(0.0);
+    for (var i = 0; i<4; i+=1){
+        let hit = simple_ray_cast(ray_pos, ray_dir);
+        //radiance += hit.comp_time.xyzz;
+        if hit.hit {
+            let mat = palette[hit.material_idx];
+            throughput *= mat.color;
+            //throughput *= hit.comp_time.xyzz;
+            radiance += throughput * mat.emmision;
+            ray_dir = normalize(hit.normal + get_random_sphere(rng_state));
+            ray_pos = hit.pos + hit.normal * 0.00001;
+            //return vec4<f32>(hit.comp_time, 1.0);
+            //return vec4<f32>(rand_mod_seed(rng_state));
+        }
+        else {
+            ray_dir = normalize(hit.normal + get_random_sphere(rng_state));
+            radiance += throughput * get_sky_color(ray_dir);
+            break;
+        }
+    }
+
+    return radiance;
+}
+
+fn get_sky_color(dir: vec3<f32>) -> vec4<f32>{
+    return vec4<f32>(0.1);
+}
+
+fn get_random_normal(rng_state: ptr<function, u32>) -> f32{
+    let theta = 2.0 * 3.1415926 * rand_mod_seed(rng_state);
+    let rho = sqrt(-2.0 * log(rand_mod_seed(rng_state)));
+    return rho * cos(theta);
+}
+fn get_random_sphere(rng_state: ptr<function, u32>) -> vec3<f32>{
+    return normalize(vec3<f32>(
+        get_random_normal(rng_state),
+        get_random_normal(rng_state),
+        get_random_normal(rng_state)
+    ));
 }
 
 
 fn simple_ray_cast(old_origin: vec3<f32>, dir: vec3<f32>) -> HitInfo{
-    var hit = HitInfo(false, 0.0, vec3<f32>(0.));
+    var hit = HitInfo();
 
     var mirror_mask = 0u;
     if dir.x > 0.0 {mirror_mask |= 3u << 0u;}
     if dir.y > 0.0 {mirror_mask |= 3u << 4u;}
     if dir.z > 0.0 {mirror_mask |= 3u << 2u;}
+
 
     let origin = get_mirrored_pos(old_origin,dir, true);
     var pos = clamp(origin, vec3<f32>(1.0), vec3<f32>(1.999999));
@@ -73,9 +144,10 @@ fn simple_ray_cast(old_origin: vec3<f32>, dir: vec3<f32>) -> HitInfo{
     var node_idx = 0u;
     var node = node_pool[node_idx];
 
+    var side_dist: vec3<f32>;
+
     for (var i =0; i<256; i+=1) {
         var child_idx = get_node_cell_index(pos, scale_exp) ^ mirror_mask;
-        hit.comp_time += 0.01;
 
         while (!node_is_leaf(node) && has_child(node, child_idx)){
             hit.comp_time += 0.1;
@@ -87,7 +159,6 @@ fn simple_ray_cast(old_origin: vec3<f32>, dir: vec3<f32>) -> HitInfo{
             child_idx = get_node_cell_index(pos, scale_exp) ^ mirror_mask;
         }
         if (node_is_leaf(node) && has_child(node, child_idx)) {
-            hit.comp_time = vec3<f32>(0.);
             break;
         }
 
@@ -109,18 +180,23 @@ fn simple_ray_cast(old_origin: vec3<f32>, dir: vec3<f32>) -> HitInfo{
 
 
         let cell_min = floor_scale(pos, adv_scale_exp);
-        let side_dist = (cell_min - origin) * inv_dir;
+        side_dist = (cell_min - origin) * inv_dir;
 
         let tmax = min(min(side_dist.x, side_dist.y), side_dist.z);
 
-        let neighbor_max = vec3_as_i32(cell_min) + select(vec3<i32>((1i << adv_scale_exp) - 1), vec3<i32>(-1), vec3<f32>(tmax) == side_dist);
+        let neighbor_max = vec3_as_i32(cell_min) + select(
+            vec3<i32>((1i << adv_scale_exp) - 1), 
+            vec3<i32>(-1), 
+            vec3<f32>(tmax) == side_dist);
         pos = min(origin - abs(dir) * tmax, vec3_as_f32_from_i32(neighbor_max));
 
         let diff_pos = vec3_as_u32(pos) ^ vec3_as_u32(cell_min);
         let diff_exp = first_bit_high_u32((diff_pos.x | diff_pos.y | diff_pos.z) & 0xFFAAAAAAu);
         if diff_exp > scale_exp {
             scale_exp = diff_exp;
-            if diff_exp > 21u {break;}
+            if diff_exp > 21u {
+                break;
+            }
 
             node_idx = stack[scale_exp >> 1u];
             node = node_pool[node_idx];
@@ -129,10 +205,26 @@ fn simple_ray_cast(old_origin: vec3<f32>, dir: vec3<f32>) -> HitInfo{
 
     if node_is_leaf(node) && scale_exp <= 21u{
         pos = get_mirrored_pos(pos, dir, false);
-        let child_idx = get_node_cell_index(pos, scale_exp);
+        
         hit.hit = true;
-        hit.comp_time = pos-1.0;
-        hit.comp_time = vec3<f32>(1.0);
+        hit.pos = pos;
+
+        let tmax = min(min(side_dist.x, side_dist.y), side_dist.z);
+        let side_mask = vec3<f32>(tmax) >= side_dist;
+        if !any(side_mask){
+            hit.comp_time = vec3<f32>(1.0, 0.0, 0.0);
+        }
+        //hit.comp_time = side_dist - vec3<f32>(tmax);
+        hit.comp_time = pos - 1.0;
+
+        hit.normal = select(vec3<f32>(0.0), -sign(dir), side_mask);
+        //hit.comp_time = (hit.normal + 1.0) / 2.0;
+
+        let child_idx = get_node_cell_index(pos, scale_exp);
+        let leaf_idx = node_child_ptr(node) + popcnt_mask(node, child_idx);
+        hit.material_idx = get_voxel_data(leaf_idx);
+
+        //hit.comp_time = vec3<f32>(side_dist);
     }
 
     return hit;
@@ -162,7 +254,7 @@ fn vec3_as_f32_from_i32(pos: vec3<i32>) -> vec3<f32> {
 
 fn get_mirrored_pos(pos: vec3<f32>, dir: vec3<f32>, range_check: bool) -> vec3<f32> {
     var mirrored = vec3_as_f32(vec3_as_u32(pos) ^ vec3<u32>(0x7FFFFFu));
-    if range_check && (any(pos < vec3<f32>(1.0)) || any(pos > vec3<f32>(2.0))) {mirrored = 3.0 - pos;}
+    if range_check && (any(pos < vec3<f32>(1.0)) || any(pos >= vec3<f32>(2.0))) {mirrored = 3.0 - pos;}
     return select(pos, mirrored, dir > vec3<f32>(0.0));
 }
 
@@ -229,11 +321,19 @@ struct CameraParams {
     focal_length: f32,
 }
 
+struct Material {
+    color: vec4<f32>,
+    emmision: vec4<f32>,
+    roughness: f32,
+}
+
 
 struct HitInfo{
     hit: bool,
-    tmax: f32,
+    material_idx: u32,
     comp_time: vec3<f32>,
+    normal: vec3<f32>,
+    pos: vec3<f32>
 }
 
 struct SceneParams {
@@ -245,7 +345,6 @@ struct SvtNode64 {
     bits: u32,
     child_mask_1: u32,
     child_mask_2: u32,
-    _pad:u32,
 };
 
 fn node_is_leaf(node: SvtNode64) -> bool {
@@ -258,4 +357,12 @@ fn node_child_ptr(node: SvtNode64) -> u32 {
 
 fn node_child_mask(node: SvtNode64) -> vec2<u32> {
     return vec2<u32>(node.child_mask_1, node.child_mask_2);
+}
+
+fn get_voxel_data(i: u32) -> u32{
+    let coarse = i >> 2u;
+    let in_id = i % 4u;
+    let data_raw = leaf_pool[coarse];
+    let data = (data_raw >> (in_id * 8u)) & 0xFFu;
+    return data;
 }

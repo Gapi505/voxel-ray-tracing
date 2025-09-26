@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{perspective, vec2, vec3, Deg, EuclideanSpace, InnerSpace, Matrix4, MetricSpace, Point3, Rad, Rotation3, SquareMatrix, Vector3, Vector4, VectorSpace};
-use wgpu::util::DeviceExt;
+use cgmath::{vec2, vec3, EuclideanSpace, InnerSpace, Rotation3, Vector3, VectorSpace};
+use wgpu::{util::DeviceExt, Buffer};
 use winit::{
-    application::ApplicationHandler, dpi::{PhysicalPosition, PhysicalSize, Position}, event::{DeviceEvent, KeyEvent, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowId}
+    application::ApplicationHandler, dpi::PhysicalPosition, event::{DeviceEvent, KeyEvent, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowId}
 };
 
 use crate::voxeltree;
-use std::time::{Instant, Duration};
+use crate::world;
+use std::time::Instant;
 
 struct State {
     surface: wgpu::Surface<'static>,
@@ -22,9 +23,11 @@ struct State {
     compute_pipeline: wgpu::ComputePipeline,
     render_pipeline: wgpu::RenderPipeline,
 
-    world: voxeltree::World,
+    world: world::World,
     node_pool: Vec<voxeltree::SvtNode64>,
     leaf_pool: Vec<u8>,
+    node_pool_buffer: Buffer,
+    leaf_pool_buffer: Buffer,
     camera: Camera,
     
     last_frame_time: Instant,
@@ -137,16 +140,29 @@ impl State {
             cache: None,     // 6.
         });
 
-        let world = voxeltree::World::new();
+        let world = world::World::new();
         let node_pool = Vec::new();
         let leaf_pool = Vec::new();
+        
+        let node_pool_buffer = device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Node pool"),
+                contents: bytemuck::cast_slice(node_pool.as_slice()),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let leaf_pool_buffer = device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Node pool"),
+                contents: bytemuck::cast_slice(leaf_pool.as_slice()),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
 
         let camera = Camera::new(
             Vector3::new(1.0, 1.0, 1.0),
             Vector3::new(0.0, 0.0, 0.0),
             Vector3::new(0.0, 1.0, 0.0),
             90.0,  // Now clearly degrees
-            0.001, 
+            0.0001, 
         ); 
         let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
         let c = vec2(config.width as f64, config.height as f64) /2.0;
@@ -169,6 +185,8 @@ impl State {
             world,
             node_pool,
             leaf_pool,
+            node_pool_buffer,
+            leaf_pool_buffer,
             camera,
 
             last_frame_time,
@@ -229,22 +247,11 @@ impl State {
                 contents: bytemuck::cast_slice(&[self.camera.as_shader_data()]),
                 usage: wgpu::BufferUsages::STORAGE,
             });
-        let node_pool = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Node pool"),
-                contents: bytemuck::cast_slice(self.node_pool.as_slice()),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let leaf_pool = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Node pool"),
-                contents: bytemuck::cast_slice(self.leaf_pool.as_slice()),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        //println!("Node pool: {:?}", self.node_pool);
-        //println!("Leaf pool: {:?}", self.leaf_pool);
+        let palette = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+            label: Some("Palette"),
+            contents: bytemuck::cast_slice(&self.world.get_palette()),
+            usage: wgpu::BufferUsages::STORAGE
+        });
 
         let scene_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Scene Bind group"),
@@ -258,11 +265,17 @@ impl State {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Buffer(node_pool.as_entire_buffer_binding()),
+                    resource: wgpu::BindingResource::Buffer(
+                        palette.as_entire_buffer_binding()  
+                    )
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Buffer(leaf_pool.as_entire_buffer_binding()),
+                    binding: 5,
+                    resource: wgpu::BindingResource::Buffer(self.node_pool_buffer.as_entire_buffer_binding()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Buffer(self.leaf_pool_buffer.as_entire_buffer_binding()),
                 },
             ],
         });
@@ -408,16 +421,23 @@ impl State {
             );
             //root.set_child_ptr(root.child_ptr()+1);
             self.node_pool.insert(0, root);
-            println!("{root}");
-            println!("Node pool:");
-            for node in &self.node_pool{
-                println!("{node}")
-            }
-            println!("{:?}", self.leaf_pool);
+            self.node_pool_buffer = self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Node pool"),
+                    contents: bytemuck::cast_slice(self.node_pool.as_slice()),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+            self.leaf_pool_buffer = self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Node pool"),
+                    contents: bytemuck::cast_slice(voxeltree::pack_vec_u8_vec_u32(&self.leaf_pool).as_slice()),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+
+
             self.is_tree_generated = true;
         }
         self.camera.update(dt.as_secs_f32());
-        println!("{:?}, {:?}", self.camera.origin, self.camera.forward);
     }
 }
 

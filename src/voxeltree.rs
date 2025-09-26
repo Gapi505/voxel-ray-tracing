@@ -1,10 +1,8 @@
-use std::collections::HashMap;
-use std::fmt::Display;
-
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use cgmath::vec3;
-use noise::{NoiseFn, Simplex};
+
+use crate::world::World;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
@@ -12,7 +10,6 @@ pub struct SvtNode64 {
     bits: u32,      // Combines IsLeaf and ChildPtr
     child_mask_1: u32,
     child_mask_2: u32,
-    _pad:u32,
 }
 
 impl SvtNode64 {
@@ -29,7 +26,7 @@ impl SvtNode64 {
         }
     }
     fn empty() -> Self{
-        Self { bits: 0, child_mask_1: 0, child_mask_2: 0 , _pad:0}
+        Self { bits: 0, child_mask_1: 0, child_mask_2: 0}
     }
 
     // Getters and setters for ChildPtr (31 bits)
@@ -52,6 +49,21 @@ impl SvtNode64 {
         
 
     }
+}
+
+pub fn pack_vec_u8_vec_u32(data: &[u8]) -> Vec<u32> {
+    let mut padded_data = data.to_vec();
+    padded_data.extend(0..(4 - padded_data.len()%4) as u8);
+    let mut packed_u32 = Vec::new();
+    for chunk in padded_data.chunks_exact(4){
+        let val = 
+        (chunk[0] as u32)|
+        ((chunk[1] as u32) << 8) |
+        ((chunk[2] as u32) << 16) |
+        ((chunk[3] as u32) << 24);
+        packed_u32.push(val);
+    }
+    packed_u32
 }
 
 impl std::fmt::Display for SvtNode64 {
@@ -171,144 +183,6 @@ impl LinearIndexer3D {
 }
 
 
-#[derive(Debug)]
-pub struct Brick{
-    voxels: [u8; 8*8*8]
-}
-
-pub struct World {
-    bricks: HashMap<usize, Brick>,
-    world_indexer: LinearIndexer3D,
-    brick_indexer: LinearIndexer3D,
-}
-impl World {
-    pub fn new() -> Self{
-        let world_indexer = LinearIndexer3D::new(12, 4, false);
-        let brick_indexer = LinearIndexer3D::new(3, 3, false);
-        let bricks = HashMap::new();
-        //let bricks = Vec::new();
-
-        Self { 
-            bricks ,
-            world_indexer,
-            brick_indexer
-        }
-    }
-    pub fn generate_default(&mut self) {
-        println!("Scaling up to 'unreasonable' territory. Don't blame me if this is slow.");
-
-        let noise_generator = Simplex::new(1337);
-
-        // --- YOUR NEW TOY ---
-        let world_size_in_bricks = 100;
-        // -------------------
-
-        let world_size_in_voxels = world_size_in_bricks * 8;
-
-        // --- Parameters are now relative to the world size ---
-        let island_center = vec3(
-            world_size_in_voxels / 2,
-            world_size_in_voxels / 3, // Let's not put it in the middle of the Y axis
-            world_size_in_voxels / 2
-        );
-        let island_size = vec3(
-            (world_size_in_voxels as f32 * 0.4) as i32,
-            (world_size_in_voxels as f32 * 0.15) as i32,
-            (world_size_in_voxels as f32 * 0.4) as i32,
-        );
-        
-        let crater_center = vec3(
-            island_center.x + island_size.x / 4,
-            island_center.y + island_size.y / 3,
-            island_center.z
-        );
-        let crater_radius = (island_size.x as f32 * 0.4) as i32;
-        let crater_radius_sq = crater_radius * crater_radius;
-        // ----------------------------------------------------
-
-        let noise_scale = 0.05;
-
-        for brick_x in 1..world_size_in_bricks {
-            for brick_y in 1..world_size_in_bricks {
-                for brick_z in 1..world_size_in_bricks {
-                    let mut brick = Brick { voxels: [0u8; 512] };
-                    let mut brick_is_not_empty = false;
-
-                    for lx in 0..8 {
-                        for ly in 0..8 {
-                            for lz in 0..8 {
-                                let world_pos = vec3(
-                                    (brick_x * 8 + lx) as i32,
-                                    (brick_y * 8 + ly) as i32,
-                                    (brick_z * 8 + lz) as i32,
-                                );
-
-                                // --- Carve out the crater first ---
-                                let dist_sq =
-                                    (world_pos.x - crater_center.x).pow(2) +
-                                    (world_pos.y - crater_center.y).pow(2) +
-                                    (world_pos.z - crater_center.z).pow(2);
-
-                                if dist_sq < crater_radius_sq {
-                                    continue;
-                                }
-
-                                // --- Generate the island shape ---
-                                // Wat?
-                                let normalized_dist = vec3(
-                                    ((world_pos.x - island_center.x) as f32 / island_size.x as f32),
-                                    ((world_pos.y - island_center.y) as f32 / island_size.y as f32),
-                                    ((world_pos.z - island_center.z) as f32 / island_size.z as f32),
-                                );
-                                
-                                let falloff = normalized_dist.x.powi(2) +
-                                              normalized_dist.y.powi(2) +
-                                              normalized_dist.z.powi(2);
-                                if falloff > 1.0 {
-                                    continue;
-                                }
-                                
-                                let noise_val = noise_generator.get([
-                                    world_pos.x as f64 * noise_scale,
-                                    world_pos.y as f64 * noise_scale,
-                                    world_pos.z as f64 * noise_scale,
-                                ]);
-
-                                if noise_val > (falloff.sqrt() as f64 * 0.8 - 0.2) {
-                                    let idx = self.brick_indexer.get_index(vec3(lx, ly, lz));
-                                    brick.voxels[idx] = 1;
-                                    brick_is_not_empty = true;
-                                }
-                            }
-                        }
-                    }
-
-                    if brick_is_not_empty {
-                        let brick_world_pos = vec3(brick_x, brick_y, brick_z);
-                        let pos_idx = self.world_indexer.get_index(brick_world_pos);
-                        self.bricks.insert(pos_idx, brick);
-                    }
-                }
-            }
-        }
-        println!("Generated a 50x50x50 brick volume. Hope you have a fire extinguisher nearby.");    
-    }
-
-
-    pub fn mock_world(&mut self){
-        let mut brick = Brick {voxels: [0;512]};
-        brick.voxels[2] = 1;
-        self.set(vec3(0, 0, 1), brick);
-    }
-    pub fn get(&self, pos: Vector3<i32>) -> Option<&Brick>{
-        self.bricks.get(&self.world_indexer.get_index(pos))
-        
-    }
-    pub fn set(&mut self, pos: Vector3<i32>, brick: Brick){
-        self.bricks.insert(self.world_indexer.get_index(pos), brick);
-        
-    }
-}
 
 #[repr(align(64))]
 struct AlignedTemp([u8;64]);
@@ -350,14 +224,11 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
                 let ofset = world.brick_indexer.get_index(vec3(pos.x, pos.y + (i>>4 & 3), pos.z + (i>>2 & 3)));
                 temp.0[i as usize..i as usize +4].copy_from_slice(&brick.voxels[ofset..ofset+4]);
             }
-            println!("idx: {}, brick_pos: {:?}", world.world_indexer.get_index(shifted), shifted);
             node.set_is_leaf(true);
             node.set_child_mask(pack_bits64(&temp.0));
             let end = left_pack(&mut temp, node.child_mask());
-            println!("{end}");
             node.set_child_ptr(leaf_data.len().try_into().unwrap());
             leaf_data.extend_from_slice(&temp.0[0..end]);
-            println!("{node}");
             return node;
         }
         else {
@@ -376,11 +247,10 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
             (i >> 2) & 3,
         );
         let shifted = vec3(child_pos.x<<scale, child_pos.y<<scale, child_pos.z<<scale);
-        if pos.y + shifted.y > 1 << world.world_indexer.shift_y { continue;}
+        if (pos.y) + shifted.y > world.world_indexer.max_pos().y { break;}
         let child = generate_tree(node_pool, leaf_data, world, scale, pos + (shifted));
         if child.child_mask() != 0 {
             node.set_child_mask(node.child_mask() | 1u64 << i);
-    println!("{node}");
             children.push(child);
         }
     }
@@ -390,30 +260,3 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
     node
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn mock_world() -> World{
-        let mut brick = Brick {voxels: [0;512]};
-        brick.voxels[2] = 1;
-        let mut world = World::new();
-        world.set(vec3(0, 0, 1), brick);
-        world
-    }
-
-    #[test]
-    fn test_simple_tree() {
-        let mut node_pool = vec![];
-        let mut leaf_pool = vec![];
-        let mut world = World::new();
-        world.generate_default();
-        let root = generate_tree(&mut node_pool, &mut leaf_pool, &world, 8, vec3(0, 0,0));
-        node_pool.insert(0, root);
-        println!("nodes:");
-        for node in &node_pool{
-            println!("{node}");
-        }
-        assert_eq!(node_pool.len(), 8);
-    }
-
-}
