@@ -1,5 +1,6 @@
 @group(0) @binding(0) var output_texture: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(1) var<storage, read> screen_size: vec2<f32>;
+@group(0) @binding(1) var prev_frame_texture: texture_storage_2d<rgba8unorm, read>;
+@group(0) @binding(2) var<storage, read> frame_info: FrameInfo;
 
 @group(1) @binding(0) var<storage, read> camera: CameraParams;
 @group(1) @binding(1) var<storage, read> palette: array<Material>;
@@ -8,7 +9,7 @@
 
 
 @compute
-@workgroup_size(16, 16)
+@workgroup_size(8, 8)
 fn main(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(workgroup_id) wid: vec3<u32>
@@ -16,15 +17,15 @@ fn main(
     let texture_pos = vec2<i32>(gid.xy); 
 
     let root_node = node_pool[0];
-    let first_leaf = leaf_pool[0];
 
-    let uv_0_1 = (vec2<f32>(gid.xy) + 0.5) / screen_size;
+    let uv_0_1 = (vec2<f32>(gid.xy) + 0.5) / frame_info.screen_size;
     let uv_centered = uv_0_1 * 2.0 - vec2<f32>(1.0, 1.0);
 
-    let aspect = screen_size.x / screen_size.y;
+    let aspect = frame_info.screen_size.x / frame_info.screen_size.y;
 
     var seed = gid.x * 133721389u + gid.y * 4206909812u;
     seed += bitcast<u32>(camera.origin.x) | bitcast<u32>(camera.origin.y);
+    seed += frame_info.frame_number;
     if seed == 0u{
         seed = 1u;
     }
@@ -35,26 +36,46 @@ fn main(
     );
     let rpp = 5;
     
-    var color = vec4<f32>(0.0);
+    var cur_radiance = vec4<f32>(0.0);
 
     for (var i = 0; i < rpp; i+= 1){
-        color += ray_color(uv, &seed);
+        cur_radiance += ray_color(uv, &seed);
     }
-    color /= f32(rpp);
+    cur_radiance /= f32(rpp);
 
-    textureStore(output_texture, texture_pos, color);
+    let prev_radiance = textureLoad(prev_frame_texture, texture_pos);
+    let weight = 1.0 / (f32(frame_info.frames_since_still) + 1.0);
+    let fin = prev_radiance + weight * (cur_radiance - prev_radiance);
+    textureStore(output_texture, texture_pos, fin);
+
+    //textureStore(output_texture, texture_pos, color);
     //textureStore(output_texture, texture_pos, vec4<f32>(hit.comp_time, 1.0));
         //textureStore(output_texture, texture_pos, vec4<f32>(floor_scale(vec3<f32>(1.2, 1.1, 1.3), 22u) - 1., 1.0));
 }
 
-fn get_primary_ray(uv: vec2<f32>, pos: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, rng_seed: ptr<function, u32>) {
-    let jitter = (camera.up.xyz * rand_mod_seed(rng_seed) + camera.right.xyz * rand_mod_seed(rng_seed)) * 0.000;
-    *pos = camera.origin.xyz + jitter;
-    let focal_offset = uv * camera.focal_length;
-    let plane_point = vec4<f32>(*pos, 0.0) + camera.forward * camera.focal_length + 
-                      camera.right * focal_offset.x + camera.up * focal_offset.y;
+fn get_primary_ray(uv: vec2<f32>, ray_origin_out: ptr<function, vec3<f32>>, ray_direction_out: ptr<function, vec3<f32>>, rng_seed: ptr<function, u32>) {
+    var jittered_uv = uv;
+    jittered_uv.x += random_uniform(rng_seed) * (2.0 / frame_info.screen_size.x); // Assuming screen_size.x/y are total pixels
+    jittered_uv.y += random_uniform(rng_seed) * (2.0 / frame_info.screen_size.y);
 
-    *dir = normalize(plane_point - camera.origin).xyz;
+    let half_projection_plane_height = camera.focal_length * tan(camera.fov / 2.0);
+    let aspect_ratio = frame_info.screen_size.x / frame_info.screen_size.y;
+    let half_projection_plane_width = half_projection_plane_height * aspect_ratio;
+
+    let target_on_projection_plane = (camera.origin + camera.forward * camera.focal_length) +
+                                     (camera.right * (jittered_uv.x * half_projection_plane_width)) +
+                                     (camera.up * (jittered_uv.y * half_projection_plane_height));
+
+    let ray_to_projection_plane_dir = normalize(target_on_projection_plane.xyz - camera.origin.xyz);
+    let focus_point_on_focal_plane = camera.origin.xyz + ray_to_projection_plane_dir * camera.focal_length; // This uses the provided `focal_distance`
+    let APERTURE_RADIUS: f32 = 0.0001; // DEFINE THIS CONSTANT!
+    
+    let aperture_sample_point_offset = (camera.up.xyz * get_random_normal(rng_seed) + 
+                                        camera.right.xyz * get_random_normal(rng_seed)) * APERTURE_RADIUS;
+
+    *ray_origin_out = camera.origin.xyz + aperture_sample_point_offset;
+
+    *ray_direction_out = normalize(focus_point_on_focal_plane - *ray_origin_out);
 }
 
 fn rand_mod_seed(rng_state: ptr<function, u32>) -> f32 {
@@ -83,7 +104,7 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
 
     var throughput = vec4<f32>(1.0);
     var radiance = vec4<f32>(0.0);
-    for (var i = 0; i<4; i+=1){
+    for (var i = 0; i<6; i+=1){
         let hit = simple_ray_cast(ray_pos, ray_dir);
         //radiance += hit.comp_time.xyzz;
         if hit.hit {
@@ -107,12 +128,12 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
 }
 
 fn get_sky_color(dir: vec3<f32>) -> vec4<f32>{
-    return vec4<f32>(0.1);
+    return vec4<f32>(0.3);
 }
 
 fn get_random_normal(rng_state: ptr<function, u32>) -> f32{
-    let theta = 2.0 * 3.1415926 * rand_mod_seed(rng_state);
-    let rho = sqrt(-2.0 * log(rand_mod_seed(rng_state)));
+    let theta = 2.0 * 3.1415926 * random_uniform(rng_state);
+    let rho = sqrt(-2.0 * log(random_uniform(rng_state)));
     return rho * cos(theta);
 }
 fn get_random_sphere(rng_state: ptr<function, u32>) -> vec3<f32>{
@@ -319,6 +340,7 @@ struct CameraParams {
     right: vec4<f32>,
     up: vec4<f32>,
     focal_length: f32,
+    fov: f32,
 }
 
 struct Material {
@@ -347,6 +369,12 @@ struct SvtNode64 {
     child_mask_2: u32,
 };
 
+struct FrameInfo {
+    screen_size: vec2<f32>,
+    frame_number: u32,
+    frames_since_still: u32,
+}
+
 fn node_is_leaf(node: SvtNode64) -> bool {
     return (node.bits & 1u) != 0u;
 }
@@ -365,4 +393,39 @@ fn get_voxel_data(i: u32) -> u32{
     let data_raw = leaf_pool[coarse];
     let data = (data_raw >> (in_id * 8u)) & 0xFFu;
     return data;
+}
+
+
+
+
+// credit: https://marktension.nl/blog/my_favorite_wgsl_random_func_so_far/
+// A single iteration of Bob Jenkins' One-At-A-Time hashing algorithm for u32.
+fn hash_u32(x_in: ptr<function, u32>) -> u32 {
+    var x = *x_in;
+    x += (x << 10u);
+    x ^= (x >> 6u);
+    x += (x << 3u);
+    x ^= (x >> 11u);
+    x += (x << 15u);
+    *x_in = x;
+    return x;
+}
+
+// Construct a float with half-open range [0:1] using low 23 bits.
+// All zeroes yields 0.0, all ones yields the next smallest representable value below 1.0.
+fn float_construct_from_u32(m_in: u32) -> f32 {
+    let ieeeMantissa = 0x007FFFFFu; // binary32 mantissa bitmask
+    let ieeeOne = 0x3F800000u;      // 1.0 in IEEE binary32
+
+    var m = m_in;
+    m &= ieeeMantissa;              // Keep only mantissa bits (fractional part)
+    m |= ieeeOne;                   // Add fractional part to 1.0
+
+    let f = bitcast<f32>(m);        // Range [1:2]
+    return f - 1.0;                 // Range [0:1]
+}
+
+// Pseudo-random value in half-open range [0:1] from a f32 seed.
+fn random_uniform(rng_state: ptr<function, u32>) -> f32 {
+    return float_construct_from_u32(hash_u32(rng_state));
 }

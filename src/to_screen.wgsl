@@ -29,5 +29,11 @@ var my_sampler: sampler;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(my_texture, my_sampler, in.fs_uv); 
+    let color = textureSample(my_texture, my_sampler, in.fs_uv); 
+    return linear_to_gamma(color);
+
+}
+
+fn linear_to_gamma(color: vec4<f32>) -> vec4<f32> {
+    return sqrt(color);
 }

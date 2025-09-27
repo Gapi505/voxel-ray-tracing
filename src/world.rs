@@ -103,7 +103,7 @@ impl World {
         noise_generator.set_frequency(Some(0.05)); // Adjust this value to control detail/scale
 
         // --- YOUR NEW TOY ---
-        let world_size_in_bricks = 80;
+        let world_size_in_bricks = 40;
         // -------------------
 
         let world_size_in_voxels = world_size_in_bricks * 8;
@@ -111,7 +111,7 @@ impl World {
         // --- Parameters are now relative to the world size ---
         let island_center = vec3(
             world_size_in_voxels / 2,
-            world_size_in_voxels / 3, // Let's not put it in the middle of the Y axis
+            world_size_in_voxels / 8, // Let's not put it in the middle of the Y axis
             world_size_in_voxels / 2
         );
         let island_size = vec3(

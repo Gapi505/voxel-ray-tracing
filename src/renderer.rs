@@ -32,6 +32,11 @@ struct State {
     
     last_frame_time: Instant,
 
+    frame_info: FrameInfo,
+
+    prev_texture: wgpu::Texture,
+    prev_cam: Camera,
+
 
     window: Arc<Window>,
 }
@@ -161,14 +166,35 @@ impl State {
             Vector3::new(1.0, 1.0, 1.0),
             Vector3::new(0.0, 0.0, 0.0),
             Vector3::new(0.0, 1.0, 0.0),
-            90.0,  // Now clearly degrees
-            0.0001, 
+            std::f32::consts::PI / 3.0,  // Now clearly degrees
+            0.01, 
         ); 
         let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Locked);
         let c = vec2(config.width as f64, config.height as f64) /2.0;
         let _ = window.set_cursor_position(PhysicalPosition::new(c.x, c.y));
 
         let last_frame_time = Instant::now();
+
+        let frame_info = FrameInfo{
+            screen_size: [config.width as f32, config.height as f32],
+            frame: 0,
+            frames_since_move: 0,
+        };
+
+        let prev_texture = device.create_texture(&wgpu::wgt::TextureDescriptor {
+            label: Some("Previous frame texture"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
 
         Ok(Self {
             surface,
@@ -190,6 +216,9 @@ impl State {
             camera,
 
             last_frame_time,
+            frame_info,
+            prev_texture,
+            prev_cam: camera,
 
             window,
         })
@@ -200,6 +229,21 @@ impl State {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
+            self.frame_info.screen_size = [width as f32, height as f32];
+            self.prev_texture = self.device.create_texture(&wgpu::wgt::TextureDescriptor {
+            label: Some("Previous frame texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
             self.is_surface_configured = true;
         }
     }
@@ -232,11 +276,15 @@ impl State {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING| wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let compute_tex_view = compute_texture.create_view(&wgpu::wgt::TextureViewDescriptor {
             label: Some("Texture View"),
+            ..Default::default()
+        });
+        let prev_frame_tex_view = self.prev_texture.create_view(&wgpu::wgt::TextureViewDescriptor {
+            label: Some("Prev frame tex view"),
             ..Default::default()
         });
 
@@ -280,14 +328,11 @@ impl State {
             ],
         });
 
-        let screen_size = self
+        let frame_info = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Screen Size Buffer"),
-                contents: bytemuck::cast_slice(&[
-                    self.config.width as f32,
-                    self.config.height as f32,
-                ]),
+                contents: bytemuck::cast_slice(&[self.frame_info]),
                 usage: wgpu::BufferUsages::STORAGE,
             });
 
@@ -299,9 +344,13 @@ impl State {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&compute_tex_view),
                 },
-                wgpu::BindGroupEntry {
+                wgpu::BindGroupEntry{
                     binding: 1,
-                    resource: wgpu::BindingResource::Buffer(screen_size.as_entire_buffer_binding()),
+                    resource: wgpu::BindingResource::TextureView(&prev_frame_tex_view)
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(frame_info.as_entire_buffer_binding()),
                 },
             ],
         });
@@ -314,7 +363,7 @@ impl State {
             pass.set_pipeline(&self.compute_pipeline);
             pass.set_bind_group(0, &compute_bind_group, &[]);
             pass.set_bind_group(1, &scene_bind_group, &[]);
-            let (wgs_x, wgs_y) = (16, 16);
+            let (wgs_x, wgs_y) = (8, 8);
             let (wg_x, wg_y) = (
                 self.config.width / wgs_x + 1,
                 self.config.height / wgs_y + 1,
@@ -366,7 +415,11 @@ impl State {
             render_pass.draw(0..3, 0..1);
         }
 
+        encoder.copy_texture_to_texture(compute_texture.as_image_copy(), self.prev_texture.as_image_copy(), self.prev_texture.size());
+
         self.queue.submit(std::iter::once(encoder.finish()));
+        self.frame_info.frame += 1;
+
 
         output.present();
         Ok(())
@@ -401,7 +454,6 @@ impl State {
         let sensitivity = 0.005;  // Tune for your sim—rads per pixel
         let yaw = -(dx as f32) * sensitivity;
         let pitch = -(dy as f32) * sensitivity;  // Negative for natural look-up
-        
         self.camera.rotate_free(yaw, pitch);
     }
 
@@ -438,6 +490,14 @@ impl State {
             self.is_tree_generated = true;
         }
         self.camera.update(dt.as_secs_f32());
+        if self.prev_cam.origin == self.camera.origin && self.prev_cam.forward == self.camera.forward{
+            self.frame_info.frames_since_move += 1;
+        }
+        else {
+            self.frame_info.frames_since_move = 0;
+        }
+        self.prev_cam = self.camera;
+        println!("{:?}", self.frame_info)
     }
 }
 
@@ -533,7 +593,7 @@ impl ApplicationHandler<State> for App {
 
 
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 
 pub struct Camera {
     origin: Vector3<f32>,
@@ -545,28 +605,30 @@ pub struct Camera {
     velocity: Vector3<f32>,
     accel: f32,
     move_speed: f32,
+    fov: f32,
 }
 
 impl Camera {
-    pub fn new(eye: Vector3<f32>, target: Vector3<f32>, up: Vector3<f32>, 
-               fov_y: f32, focal_plane: f32) -> Self {
-        let forward = (target - eye).normalize();
-        let right = forward.cross(up.normalize()).normalize(); 
-        let up = right.cross(forward).normalize();
+    pub fn new(eye: Vector3<f32>, target: Vector3<f32>, up_vec: Vector3<f32>, // Renamed 'up' to 'up_vec' to avoid clash
+           fov: f32, focal_distance: f32) -> Self { // Renamed input
         
-        let focal_length = focal_plane / (up.y.tan() * 2.0).atan(); // proper vertical FOV calc
-        let zero = vec3(0.0,0.0,0.0);
+        let forward = (target - eye).normalize();
+        let right = forward.cross(up_vec.normalize()).normalize(); 
+        let up = right.cross(forward).normalize(); // Recompute 'up' to be perfectly orthogonal to 'forward' and 'right'
+        let focal_length = focal_distance; 
+        let zero_vec = vec3(0.0, 0.0, 0.0); 
         
         Self {
             origin: eye,
             forward,
             right,
             up,
-            focal_length,
-            move_input: zero,
-            velocity: zero,
+            focal_length, // Directly using focal_distance as focal_length
+            move_input: zero_vec,
+            velocity: zero_vec,
             accel: 1.0,
             move_speed: 0.05,
+            fov
         }
     }
     pub fn update(&mut self, dt: f32) {
@@ -582,25 +644,34 @@ impl Camera {
         self.origin += self.velocity * dt;
         
         let input_magnitude = self.move_input.magnitude();
-        if input_magnitude < 0.1 {
-            self.velocity *= 0.9f32.powf(dt * 50.0); // Quick stop
+        const NO_INPUT_EXP_DECAY_BASE: f32 = 0.01; // The aggressive exponential decay base (e.g., 0.01 for fast)
+        const LINEAR_DECAY_THRESHOLD: f32 = 0.5;   // Velocity magnitude below which linear-like decay kicks in.
+        const LINEAR_DECAY_RATE_FACTOR: f32 = 5.0; // Multiplier for how aggressive linear decay is (adjust this!)
+
+        if input_magnitude == 0.0 { // Or, `input_magnitude < 0.5` for robustness.
+            let current_magnitude = self.velocity.magnitude();
+
+            if current_magnitude > LINEAR_DECAY_THRESHOLD {
+                self.velocity *= NO_INPUT_EXP_DECAY_BASE.powf(dt);
+            } else {
+                let decay_amount = LINEAR_DECAY_RATE_FACTOR * current_magnitude * dt;
+
+                if decay_amount >= current_magnitude {
+                    self.velocity *= 0.0;
+                } else {
+                    let direction = self.velocity.normalize(); // Get current direction
+                    self.velocity = direction * (current_magnitude - decay_amount);
+                }
+            }
+
+            // Final check for very small velocities to catch any floating point noise.
+            // This is still a good failsafe.
+            if self.velocity.magnitude() < 0.0001 {
+                self.velocity *= 0.0;
+            }
         }
+        println!("{:?}", self.velocity);
         
-    }
-    pub fn rotate(&mut self, yaw: f32, pitch: f32) {
-        let yaw_quat = cgmath::Quaternion::from_axis_angle(
-            cgmath::Vector3::unit_y(), cgmath::Rad(yaw)
-        );
-        
-        let pitch_quat = cgmath::Quaternion::from_axis_angle(
-            self.right,  // Current local right for pitch
-            cgmath::Rad(pitch.clamp(-1.52, 1.52))  // ~±87°
-        );
-        
-        let combined = yaw_quat * pitch_quat;
-        self.forward = (combined * self.forward).normalize();
-        
-        self.recompute_basis();
     }
     pub fn rotate_free(&mut self, yaw: f32, pitch: f32) {
         // Yaw around current UP (full 3D rotation)
@@ -646,7 +717,8 @@ struct CameraUniform{
     right: [f32;4],
     up: [f32;4],
     focal_length: f32,
-    pad: [f32;3],
+    fov: f32,
+    pad: [f32;2],
 }
 impl CameraUniform {
     fn from_camera(camera: &Camera) -> Self {
@@ -656,7 +728,8 @@ impl CameraUniform {
             right: camera.right.extend(0.0).into(),
             up: camera.up.extend(0.0).into(),
             focal_length: camera.focal_length,
-            pad: [0.0;3]
+            fov: camera.fov,
+            pad: [0.0;2]
         }
 
     }
@@ -670,4 +743,13 @@ pub fn run() -> anyhow::Result<()> {
     event_loop.run_app(&mut app)?;
 
     Ok(())
+}
+
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FrameInfo{
+    screen_size: [f32;2], 
+    frame: u32,
+    frames_since_move: u32,
 }
