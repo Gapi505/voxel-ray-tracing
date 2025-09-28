@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::{arch::x86_64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::{vec2, vec3, EuclideanSpace, InnerSpace, Rotation3, Vector3, VectorSpace};
 use wgpu::{util::DeviceExt, Buffer};
 use winit::{
-    application::ApplicationHandler, dpi::PhysicalPosition, event::{DeviceEvent, KeyEvent, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowId}
+    application::ApplicationHandler, dpi::PhysicalPosition, event::{DeviceEvent, KeyEvent, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowId}
 };
 
 use crate::voxeltree;
@@ -490,7 +490,11 @@ impl State {
             self.is_tree_generated = true;
         }
         self.camera.update(dt.as_secs_f32());
-        if self.prev_cam.origin == self.camera.origin && self.prev_cam.forward == self.camera.forward{
+        if 
+            self.prev_cam.origin == self.camera.origin && 
+            self.prev_cam.forward == self.camera.forward &&
+            self.prev_cam.focal_length == self.camera.focal_length
+        {
             self.frame_info.frames_since_move += 1;
         }
         else {
@@ -498,6 +502,9 @@ impl State {
         }
         self.prev_cam = self.camera;
         println!("{:?}", self.frame_info)
+    }
+    pub fn handle_mouse_scroll(&mut self, y: f32) {
+        self.camera.focal_length += self.camera.focal_length * y * 0.1;
     }
 }
 
@@ -569,7 +576,10 @@ impl ApplicationHandler<State> for App {
                 },
 
                 false => {let _  = state.window.set_cursor_grab(winit::window::CursorGrabMode::None);},
-            }}
+            }},
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_x, y), .. } =>{
+                state.handle_mouse_scroll(y);
+            },
             _ => {}
         }
     }
@@ -585,7 +595,7 @@ impl ApplicationHandler<State> for App {
         };
         #[allow(clippy::single_match)]
         match event {
-            DeviceEvent::MouseMotion { delta: (dx, dy) } => { state.handle_mouse(dx, dy);}
+            DeviceEvent::MouseMotion { delta: (dx, dy) } => { state.handle_mouse(dx, dy);},
             _ => {}
         }
     }

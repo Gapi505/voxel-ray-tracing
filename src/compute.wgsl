@@ -104,7 +104,7 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
 
     var throughput = vec4<f32>(1.0);
     var radiance = vec4<f32>(0.0);
-    for (var i = 0; i<6; i+=1){
+    for (var i = 0; i<4; i+=1){
         let hit = simple_ray_cast(ray_pos, ray_dir);
         //radiance += hit.comp_time.xyzz;
         if hit.hit {

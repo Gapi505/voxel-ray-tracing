@@ -55,6 +55,33 @@ impl From<Material> for MaterialGPU{
     }
 }
 
+pub struct PaletteBuilder{
+    palette: HashMap<u8, Material>
+}
+impl PaletteBuilder {
+    fn new() -> Self{
+        Self { palette: HashMap::new() }
+    }
+
+    fn add(&mut self, i: u8, mat: Material) {
+        self.palette.insert(i, mat);
+    }
+
+    fn get(&self, i: u8) -> Option<&Material>{
+        self.palette.get(&i)
+    }
+
+    fn build(&self) -> [MaterialGPU; 256]{
+        let mut arr = [MaterialGPU::from(Material::new()); 256];
+        for i in 0..=255{
+            if let Some(mat) = self.get(i){
+                arr[i as usize] = MaterialGPU::from(*mat);
+            }
+        }
+        arr
+    }
+}
+
 
 #[derive(Debug, Clone, Copy)]
 pub struct Brick{
@@ -63,19 +90,16 @@ pub struct Brick{
 
 pub struct World {
     pub bricks: HashMap<usize, Brick>,
-    pub palette: Vec<Material>,
+    pub palette: PaletteBuilder,
     pub world_indexer: LinearIndexer3D,
     pub brick_indexer: LinearIndexer3D,
 }
 impl World {
     pub fn new() -> Self{
-        let world_indexer = LinearIndexer3D::new(12, 8, false);
+        let world_indexer = LinearIndexer3D::new(11, 10, false);
         let brick_indexer = LinearIndexer3D::new(3, 3, false);
         let bricks = HashMap::new();
-        let mut palette = Vec::with_capacity(256);
-        for _ in 0..256{
-            palette.push(Material::new());
-        }
+        let palette = PaletteBuilder::new();
         
         //let bricks = Vec::new();
 
@@ -94,10 +118,9 @@ impl World {
         noise_generator.set_noise_type(Some(NoiseType::OpenSimplex2S)); // Or Simplex, Perlin, Worley, etc.
         noise_generator.set_seed(Some(1337));
 
-        self.palette[1] = Material::new().with_color(vec3(0.9, 0.9, 0.9));
-        self.palette[2] = Material::new().with_emmision(vec3(0.5, 1.0, 1.0), 0.8);
+        self.palette.add(1, Material::new().with_color(vec3(0.7, 0.7, 0.7)));
+        self.palette.add( 2,Material::new().with_emmision(vec3(0.5, 1.0, 1.0), 0.8));
 
-        println!("{:?}", self.palette.iter().take(5));
 
         // This replaces noise_scale. FastNoiseLite's frequency is more intuitive.
         noise_generator.set_frequency(Some(0.05)); // Adjust this value to control detail/scale
@@ -225,13 +248,6 @@ impl World {
     }
 
     pub fn get_palette(&self) -> [MaterialGPU; 256] {
-        let default_material = Material::new();
-
-        std::array::from_fn(|i| {
-            let mat_ref = self.palette.get(i)
-                .unwrap_or(&default_material);
-
-            MaterialGPU::from(*mat_ref)
-        })
+        self.palette.build()
     }
 }
