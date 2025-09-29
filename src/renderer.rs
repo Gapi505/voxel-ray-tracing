@@ -481,7 +481,7 @@ impl State {
         let now = Instant::now();
         let dt = now - self.last_frame_time;
         self.last_frame_time = now;
-        const USE_SAVED: bool = false;
+        const USE_SAVED: bool = true;
 
         if !self.is_tree_generated {
             let save_exists = std::fs::exists("saved/voxeltree.vt").unwrap();
