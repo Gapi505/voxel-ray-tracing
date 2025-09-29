@@ -2,10 +2,18 @@ use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use cgmath::vec3;
 
+use crate::world;
 use crate::world::World;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct TreePools {
+    pub node_pool: Vec<SvtNode64>,
+    pub leaf_pool: Vec<u8>,
+    pub mat: Vec<world::MaterialGPU>,
+}
+
 #[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable, Debug)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug, serde::Deserialize, serde::Serialize)]
 pub struct SvtNode64 {
     bits: u32,      // Combines IsLeaf and ChildPtr
     child_mask_1: u32,

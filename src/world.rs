@@ -5,8 +5,9 @@ use cgmath::{vec3, Vector3};
 use fastnoise_lite::{FastNoiseLite, NoiseType};
 
 use rayon::prelude::*;
+use serde::Serialize;
 
-use crate::voxeltree::{LinearIndexer3D};
+use crate::{voxelizer, voxeltree::{self, LinearIndexer3D}};
 
 
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +17,7 @@ pub struct Material {
     roughness: f32,
 }
 impl Material {
-    fn new() -> Self{
+    pub fn new() -> Self{
         Self{
             color: vec3(1.0, 0.0, 1.0),
             emmision: vec3(0.0, 0.0, 0.0),
@@ -34,10 +35,19 @@ impl Material {
         *self
     }
 
+    fn from_gpu(gpu: &MaterialGPU) -> Self{
+        Self{
+            color: vec3(gpu.color[0], gpu.color[1], gpu.color[2]),
+            emmision: vec3(gpu.emmision[0], gpu.emmision[1], gpu.emmision[2]),
+            roughness: gpu.roughness
+
+        }
+    }
+
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Serialize, serde::Deserialize)]
 pub struct MaterialGPU {
     color: [f32;4],
     emmision: [f32;4],
@@ -61,6 +71,13 @@ pub struct PaletteBuilder{
 impl PaletteBuilder {
     fn new() -> Self{
         Self { palette: HashMap::new() }
+    }
+    pub fn add_saved_tree(&mut self, pal: &[MaterialGPU]) {
+        for (i, mat) in pal.iter().take(256).enumerate(){
+            self.add(i as u8, Material::from_gpu(mat));
+
+        }
+
     }
 
     fn add(&mut self, i: u8, mat: Material) {
@@ -96,7 +113,7 @@ pub struct World {
 }
 impl World {
     pub fn new() -> Self{
-        let world_indexer = LinearIndexer3D::new(11, 10, false);
+        let world_indexer = LinearIndexer3D::new(12, 12, false);
         let brick_indexer = LinearIndexer3D::new(3, 3, false);
         let bricks = HashMap::new();
         let palette = PaletteBuilder::new();
@@ -166,9 +183,9 @@ impl World {
                         for ly in 0..8 {
                             for lz in 0..8 {
                                 let world_pos = vec3(
-                                    (brick_x * 8 + lx) as i32,
-                                    (brick_y * 8 + ly) as i32,
-                                    (brick_z * 8 + lz) as i32,
+                                    brick_x * 8 + lx,
+                                    brick_y * 8 + ly,
+                                    brick_z * 8 + lz,
                                 );
 
                                 // --- Carve out the crater first ---
@@ -238,16 +255,38 @@ impl World {
         brick.voxels[2] = 1;
         self.set(vec3(0, 0, 1), brick);
     }
+    #[inline(always)]
     pub fn get(&self, pos: Vector3<i32>) -> Option<&Brick>{
         self.bricks.get(&self.world_indexer.get_index(pos))
         
     }
+    #[inline(always)]
     pub fn set(&mut self, pos: Vector3<i32>, brick: Brick){
         self.bricks.insert(self.world_indexer.get_index(pos), brick);
         
     }
+    #[inline(always)]
+    pub fn add_singular_voxel(&mut self, pos: Vector3<i32>, voxel: u8){
+        let brick_pos = pos / 8;
+        let in_brick_pos = pos % 8;
+        let idx = self.world_indexer.get_index(brick_pos);
+        let in_brick_idx = self.brick_indexer.get_index(in_brick_pos);
+        if let Some(brick) = self.bricks.get_mut(&idx) {
+            brick.voxels[in_brick_idx] = voxel;
+        }
+        else {
+            let mut brick = Brick { voxels: [0;512] };
+            brick.voxels[in_brick_idx] = voxel;
+            self.bricks.insert(idx, brick);
+        }
+    }
 
     pub fn get_palette(&self) -> [MaterialGPU; 256] {
         self.palette.build()
+    }
+
+    pub fn load_from_gltf(&mut self, path: &str){
+        self.palette.add(1, Material::new().with_color(vec3(0.7, 0.7, 0.7)));
+        voxelizer::iter_through_model(path, self);
     }
 }

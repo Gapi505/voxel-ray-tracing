@@ -60,7 +60,7 @@ fn get_primary_ray(uv: vec2<f32>, ray_origin_out: ptr<function, vec3<f32>>, ray_
 
     let half_projection_plane_height = camera.focal_length * tan(camera.fov / 2.0);
     let aspect_ratio = frame_info.screen_size.x / frame_info.screen_size.y;
-    let half_projection_plane_width = half_projection_plane_height * aspect_ratio;
+    let half_projection_plane_width = half_projection_plane_height;
 
     let target_on_projection_plane = (camera.origin + camera.forward * camera.focal_length) +
                                      (camera.right * (jittered_uv.x * half_projection_plane_width)) +
@@ -113,12 +113,11 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
             //throughput *= hit.comp_time.xyzz;
             radiance += throughput * mat.emmision;
             ray_dir = normalize(hit.normal + get_random_sphere(rng_state));
-            ray_pos = hit.pos + hit.normal * 0.00001;
+            ray_pos = hit.pos + hit.normal * 0.0001;
             //return vec4<f32>(hit.comp_time, 1.0);
             //return vec4<f32>(rand_mod_seed(rng_state));
         }
         else {
-            ray_dir = normalize(hit.normal + get_random_sphere(rng_state));
             radiance += throughput * get_sky_color(ray_dir);
             break;
         }
@@ -127,8 +126,22 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
     return radiance;
 }
 
-fn get_sky_color(dir: vec3<f32>) -> vec4<f32>{
-    return vec4<f32>(0.3);
+fn get_sky_color(dir: vec3<f32>) -> vec4<f32> {
+    let n = normalize(dir);
+
+    let horizon = vec3<f32>(0.7, 0.8, 1.0);
+    let zenith  = vec3<f32>(0.05, 0.2, 0.6);
+    let t = clamp(0.5 * (n.y + 1.0), 0.0, 1.0);
+    var base = mix(horizon, zenith, t);
+
+    let sun_dir = normalize(vec3<f32>(0.0, 0.3, 1.0));
+    let sun_dot = max(dot(n, sun_dir), 0.0);
+    let sun_size = 400.0;
+    let sun_glow = exp(-sun_size * (1.0 - sun_dot));
+    let sun_col = vec3<f32>(0.9, 0.27, 0.0) * sun_glow * 100.0;
+
+    let final_col = base + sun_col;
+    return vec4<f32>(final_col, 1.0);
 }
 
 fn get_random_normal(rng_state: ptr<function, u32>) -> f32{
