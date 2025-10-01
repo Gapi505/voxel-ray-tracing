@@ -34,7 +34,7 @@ fn main(
         uv_centered.x * aspect, 
         uv_centered.y           
     );
-    let rpp = 5;
+    let rpp = 4;
     
     var cur_radiance = vec4<f32>(0.0);
 
@@ -116,6 +116,7 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
             ray_pos = hit.pos + hit.normal * 0.0001;
             //return vec4<f32>(hit.comp_time, 1.0);
             //return vec4<f32>(rand_mod_seed(rng_state));
+            //return mat.color;
         }
         else {
             radiance += throughput * get_sky_color(ray_dir);
@@ -134,7 +135,7 @@ fn get_sky_color(dir: vec3<f32>) -> vec4<f32> {
     let t = clamp(0.5 * (n.y + 1.0), 0.0, 1.0);
     var base = mix(horizon, zenith, t);
 
-    let sun_dir = normalize(vec3<f32>(0.0, 0.3, 1.0));
+    let sun_dir = normalize(vec3<f32>(0.0, 0.5, 1.0));
     let sun_dot = max(dot(n, sun_dir), 0.0);
     let sun_size = 400.0;
     let sun_glow = exp(-sun_size * (1.0 - sun_dot));

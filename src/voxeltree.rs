@@ -22,10 +22,12 @@ pub struct SvtNode64 {
 
 impl SvtNode64 {
     // Getters and setters for IsLeaf (1 bit)
+    #[inline(always)]
     fn is_leaf(&self) -> bool {
         (self.bits & 1) != 0
     }
 
+    #[inline(always)]
     fn set_is_leaf(&mut self, is_leaf: bool) {
         if is_leaf {
             self.bits |= 1;
@@ -38,27 +40,34 @@ impl SvtNode64 {
     }
 
     // Getters and setters for ChildPtr (31 bits)
+    #[inline(always)]
     pub fn child_ptr(&self) -> u32 {
         self.bits >> 1
     }
 
+    #[inline(always)]
     pub fn set_child_ptr(&mut self, ptr: u32) {
         self.bits = (self.bits & 1) | (ptr << 1);
     }
 
     // ChildMask accessors (64 bits)
+    #[inline(always)]
     fn child_mask(&self) -> u64 {
         (self.child_mask_1 as u64) << 32 | self.child_mask_2 as u64 
     }
+    #[inline(always)]
+    fn is_child_mask_empty(&self) -> bool{
+        self.child_mask_1 == 0 && self.child_mask_2 == 0
+    }
 
+    #[inline(always)]
     fn set_child_mask(&mut self, mask: u64) {
         self.child_mask_1 = (mask >> 32) as u32;
         self.child_mask_2 = (mask & !0u32 as u64) as u32;
-        
-
     }
 }
 
+#[inline(always)]
 pub fn pack_vec_u8_vec_u32(data: &[u8]) -> Vec<u32> {
     let mut padded_data = data.to_vec();
     padded_data.extend(0..(4 - padded_data.len()%4) as u8);
@@ -192,9 +201,6 @@ impl LinearIndexer3D {
 
 
 
-#[repr(align(64))]
-struct AlignedTemp([u8;64]);
-
 fn pack_bits64(children: &[u8; 64]) -> u64 {
     let mut mask = 0u64;
     #[allow(clippy::needless_range_loop)]
@@ -205,17 +211,17 @@ fn pack_bits64(children: &[u8; 64]) -> u64 {
     }
     mask
 }
-fn left_pack(temp: &mut AlignedTemp, mask: u64) -> usize{
+fn left_pack(temp: &mut [u8; 64], mask: u64) -> usize{
     let mut pos = 0;
     for i in 0..64 {
         if mask & (1u64 << i) != 0 {
-            temp.0[pos] = temp.0[i];
+            temp[pos] = temp[i];
             pos += 1;
         }
     }
     #[allow(clippy::needless_range_loop)]
     for i in pos..64{
-        temp.0[i] = 0;
+        temp[i] = 0;
     }
     pos
 }
@@ -227,16 +233,16 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
         let shifted = vec3(pos.x>>3, pos.y>>3, pos.z>>3);
         let brick_opt = world.get(shifted);
         if let Some(brick) = brick_opt {
-            let mut temp = AlignedTemp([0;64]);
+            let mut temp = [0;64];
             for i in (0..64).step_by(4) {
                 let ofset = world.brick_indexer.get_index(vec3(pos.x, pos.y + (i>>4 & 3), pos.z + (i>>2 & 3)));
-                temp.0[i as usize..i as usize +4].copy_from_slice(&brick.voxels[ofset..ofset+4]);
+                temp[i as usize..i as usize +4].copy_from_slice(&brick.voxels[ofset..ofset+4]);
             }
             node.set_is_leaf(true);
-            node.set_child_mask(pack_bits64(&temp.0));
+            node.set_child_mask(pack_bits64(&temp));
             let end = left_pack(&mut temp, node.child_mask());
             node.set_child_ptr(leaf_data.len().try_into().unwrap());
-            leaf_data.extend_from_slice(&temp.0[0..end]);
+            leaf_data.extend_from_slice(&temp[0..end]);
             return node;
         }
         else {
@@ -244,7 +250,6 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
         }
     }
     scale -= 2;
-    let child_ptr_start = node_pool.len();
     let mut children: Vec<SvtNode64> = Vec::new();
 
     for i in 0..64 {
@@ -257,11 +262,13 @@ pub fn generate_tree(node_pool: &mut Vec<SvtNode64>, leaf_data: &mut Vec<u8>, wo
         let shifted = vec3(child_pos.x<<scale, child_pos.y<<scale, child_pos.z<<scale);
         if (pos.y) + shifted.y > world.world_indexer.max_pos().y { break;}
         let child = generate_tree(node_pool, leaf_data, world, scale, pos + (shifted));
-        if child.child_mask() != 0 {
+        if !child.is_child_mask_empty() {
             node.set_child_mask(node.child_mask() | 1u64 << i);
+            println!("tree node: #{}; scale: {}", node_pool.len() + 1, scale);
             children.push(child);
         }
     }
+    if children.is_empty() {return node;}
     node.set_child_ptr((node_pool.len() + 1).try_into().unwrap());
     node_pool.append(&mut children);
 

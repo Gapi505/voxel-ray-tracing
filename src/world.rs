@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::{collections::HashMap, path::Path, sync::{Arc, Mutex}};
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::{vec3, Vector3};
@@ -8,39 +8,40 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{voxelizer, voxeltree::{self, LinearIndexer3D}};
+use crate::color::*;
+
 
 
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
-    color: Vector3<f32>,
-    emmision: Vector3<f32>,
+    color: ColorRGB,
+    emmision: ColorRGB,
     roughness: f32,
 }
 impl Material {
     pub fn new() -> Self{
         Self{
-            color: vec3(1.0, 0.0, 1.0),
-            emmision: vec3(0.0, 0.0, 0.0),
+            color: ColorRGB::new(1.0, 0.0, 1.0),
+            emmision: ColorRGB::new(0.0, 0.0, 0.0),
             roughness: 1.0
         }
     }
 
-    fn with_color(&mut self, color: Vector3<f32>) -> Self{
+    pub fn with_color(&mut self, color: ColorRGB) -> Self{
         self.color = color;
         *self
     }
-    fn with_emmision(&mut self, color: Vector3<f32>, strength: f32) -> Self{
+    pub fn with_emmision(&mut self, color: ColorRGB, strength: f32) -> Self{
         self.emmision = color * strength;
-        self.color = vec3(1.0, 1.0, 1.0);
+        self.color = ColorRGB::new(1.0, 1.0, 1.0);
         *self
     }
 
     fn from_gpu(gpu: &MaterialGPU) -> Self{
         Self{
-            color: vec3(gpu.color[0], gpu.color[1], gpu.color[2]),
-            emmision: vec3(gpu.emmision[0], gpu.emmision[1], gpu.emmision[2]),
+            color: ColorRGB::new(gpu.color[0], gpu.color[1], gpu.color[2]),
+            emmision: ColorRGB::new(gpu.emmision[0], gpu.emmision[1], gpu.emmision[2]),
             roughness: gpu.roughness
-
         }
     }
 
@@ -57,8 +58,8 @@ pub struct MaterialGPU {
 impl From<Material> for MaterialGPU{
     fn from(value: Material) -> Self {
         Self {
-            color: value.color.extend(1.0).into(),
-            emmision: value.emmision.extend(1.0).into(),
+            color: value.color.as_gpu(),
+            emmision: value.emmision.as_gpu(),
             roughness: value.roughness,
             _pad: [0.;3]
         }
@@ -80,15 +81,27 @@ impl PaletteBuilder {
 
     }
 
-    fn add(&mut self, i: u8, mat: Material) {
+    pub fn add(&mut self, i: u8, mat: Material) {
         self.palette.insert(i, mat);
     }
 
-    fn get(&self, i: u8) -> Option<&Material>{
+    pub fn get(&self, i: u8) -> Option<&Material>{
         self.palette.get(&i)
     }
+    pub fn find_closest(&self, col: ColorOkLab) -> u8 {
+        let mut closest = (f32::INFINITY, 1);
+        for (i, mat) in self.palette.iter(){
+            let p_col = ColorOkLab::from(mat.color);
+            let dist = (p_col - col).magnitude_squared();
+            if dist <= closest.0{
+                closest = (dist, *i);
+            }
+        }
+        closest.1
+    }
 
-    fn build(&self) -> [MaterialGPU; 256]{
+
+    pub fn build(&self) -> [MaterialGPU; 256]{
         let mut arr = [MaterialGPU::from(Material::new()); 256];
         for i in 0..=255{
             if let Some(mat) = self.get(i){
@@ -110,6 +123,8 @@ pub struct World {
     pub palette: PaletteBuilder,
     pub world_indexer: LinearIndexer3D,
     pub brick_indexer: LinearIndexer3D,
+    pub file_path: Option<String>,
+    pub max_scale: i32
 }
 impl World {
     pub fn new() -> Self{
@@ -124,7 +139,9 @@ impl World {
             bricks,
             palette,
             world_indexer,
-            brick_indexer
+            brick_indexer,
+            max_scale: super::TREE_MAX_SCALE,
+            file_path: None
         }
     }
     pub fn generate_default(&mut self) {
@@ -135,8 +152,8 @@ impl World {
         noise_generator.set_noise_type(Some(NoiseType::OpenSimplex2S)); // Or Simplex, Perlin, Worley, etc.
         noise_generator.set_seed(Some(1337));
 
-        self.palette.add(1, Material::new().with_color(vec3(0.7, 0.7, 0.7)));
-        self.palette.add( 2,Material::new().with_emmision(vec3(0.5, 1.0, 1.0), 0.8));
+        self.palette.add(1, Material::new().with_color(ColorRGB::new(0.7, 0.7, 0.7)));
+        self.palette.add( 2,Material::new().with_emmision(ColorRGB::new(0.5, 1.0, 1.0), 0.8));
 
 
         // This replaces noise_scale. FastNoiseLite's frequency is more intuitive.
@@ -286,7 +303,9 @@ impl World {
     }
 
     pub fn load_from_gltf(&mut self, path: &str){
-        self.palette.add(1, Material::new().with_color(vec3(0.7, 0.7, 0.7)));
-        voxelizer::iter_through_model(path, self);
+        self.file_path = Some(path.to_string());
+        self.palette.add(1, Material::new().with_color(ColorRGB::new(0.7, 0.7, 0.7)));
+        self.palette.add(2, Material::new().with_emmision(ColorRGB::new(0.7, 1.0, 1.0), 5.0));
+        voxelizer::iter_through_model(self);
     }
 }

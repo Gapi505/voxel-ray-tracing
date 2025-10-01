@@ -16,6 +16,7 @@ use winit::{
 use crate::voxeltree;
 use crate::world;
 use std::time::Instant;
+use super::{USE_SAVED, MODEL_PATH};
 
 struct State {
     surface: wgpu::Surface<'static>,
@@ -481,7 +482,6 @@ impl State {
         let now = Instant::now();
         let dt = now - self.last_frame_time;
         self.last_frame_time = now;
-        const USE_SAVED: bool = true;
 
         if !self.is_tree_generated {
             let save_exists = std::fs::exists("saved/voxeltree.vt").unwrap();
@@ -491,12 +491,12 @@ impl State {
                 self.tree_pools = rmp_serde::from_slice(&buf).unwrap();
                 self.world.palette.add_saved_tree(&self.tree_pools.mat);
             } else {
-                self.world.load_from_gltf("models/WTC/WTC.gltf");
+                self.world.load_from_gltf(MODEL_PATH);
                 let root = voxeltree::generate_tree(
                     &mut self.tree_pools.node_pool,
                     &mut self.tree_pools.leaf_pool,
                     &self.world,
-                    12,
+                    self.world.max_scale,
                     vec3(0, 0, 0),
                 );
                 //root.set_child_ptr(root.child_ptr()+1);
