@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{vec2, vec3, EuclideanSpace, InnerSpace, Rotation3, Vector3, VectorSpace};
+use cgmath::{vec2, vec3, InnerSpace, Rotation3, Vector3, VectorSpace};
 use serde::Serialize;
 use wgpu::{util::DeviceExt, Buffer};
 use winit::{

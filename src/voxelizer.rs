@@ -2,7 +2,7 @@ use cgmath::{
     vec2, vec3, EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Transform, Vector2,
     Vector3,
 };
-use gltf::{mesh::Mode, Gltf};
+use gltf::mesh::Mode;
 use image::{DynamicImage, GenericImageView};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -127,7 +127,7 @@ fn project_point_on_tri(p: Vector3<f32>, vtx: [Vector3<f32>; 3]) -> Vector3<f32>
 fn sample_pixels(img: &DynamicImage, num: usize) -> Vec<ColorRGB>{
     let mut rng = rand::rng();
     let mut pixels = Vec::new();
-    for i in 0..num{
+    for _i in 0..num{
         let x = rng.random_range(0..img.width());
         let y = rng.random_range(0..img.height());
         let px = ColorRGB::from_rgba_u8(img.get_pixel(x, y).0);
@@ -185,7 +185,6 @@ fn mean_shift(points: &[ColorOkLab], bandwidth: f32) -> Vec<ColorOkLab>{
             pos
         })
     .collect()
-        
 }
 
 fn deduplicate_centroids(points: &[ColorOkLab], epsilon: f32) -> Vec<ColorOkLab>{
@@ -255,7 +254,7 @@ pub fn iter_through_model(world: &mut World) {
     let centroids = deduplicate_centroids(&clusters, 0.001);
     println!("num cntroids: {}", centroids.len());
     for (i, c) in centroids.iter().take(100).enumerate() {
-        let mat = Material::new().with_color(ColorRGB::from(*c));
+        let mat = Material::new().with_color(ColorRGB::from(*c)).with_roughness(0.8);
         println!("{:?}", mat);
         world.palette.add(i as u8 + 1, mat);
     }

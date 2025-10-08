@@ -112,8 +112,10 @@ fn ray_color(uv: vec2<f32>, rng_state: ptr<function, u32>) -> vec4<f32>{
             throughput *= mat.color;
             //throughput *= hit.comp_time.xyzz;
             radiance += throughput * mat.emmision;
-            ray_dir = normalize(hit.normal + get_random_sphere(rng_state));
-            ray_pos = hit.pos + hit.normal * 0.0001;
+            let diffuse = normalize(hit.normal + get_random_sphere(rng_state));
+            let reflected = ray_dir - 2.0*dot(hit.normal, ray_dir)*hit.normal;
+            ray_dir = mix(reflected, diffuse, mat.roughness);
+            ray_pos = hit.pos + hit.normal * 0.00001;
             //return vec4<f32>(hit.comp_time, 1.0);
             //return vec4<f32>(rand_mod_seed(rng_state));
             //return mat.color;

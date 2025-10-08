@@ -89,6 +89,7 @@ impl std::fmt::Display for SvtNode64 {
     }
 }
 
+#[allow(unused)]
 pub struct LinearIndexer3D {
     shift_xz: i32,
     shift_y: i32,
@@ -100,6 +101,7 @@ pub struct LinearIndexer3D {
     max_area: usize,
 }
 
+#[allow(unused)]
 impl LinearIndexer3D {
     #[inline(always)]
     pub const fn new(shift_xz: i32, shift_y: i32, signed: bool) -> Self {

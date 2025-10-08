@@ -6,6 +6,7 @@ pub struct ColorRGB {
     pub g: f32,
     pub b: f32,
 }
+#[allow(unused)]
 impl ColorRGB {
     #[inline(always)]
     pub fn new(r: f32, g: f32, b: f32) -> Self{
@@ -46,6 +47,7 @@ pub struct ColorOkLab {
     pub a: f32,
     pub b: f32,
 }
+#[allow(unused)]
 impl ColorOkLab {
     pub fn new(l: f32, a: f32, b: f32) -> Self{
         Self {l, a, b}

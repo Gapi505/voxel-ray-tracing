@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::{Arc, Mutex}};
+use std::{collections::HashMap, sync::{Arc, Mutex}};
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::{vec3, Vector3};
@@ -7,7 +7,7 @@ use fastnoise_lite::{FastNoiseLite, NoiseType};
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::{voxelizer, voxeltree::{self, LinearIndexer3D}};
+use crate::{voxelizer, voxeltree::LinearIndexer3D};
 use crate::color::*;
 
 
@@ -34,6 +34,10 @@ impl Material {
     pub fn with_emmision(&mut self, color: ColorRGB, strength: f32) -> Self{
         self.emmision = color * strength;
         self.color = ColorRGB::new(1.0, 1.0, 1.0);
+        *self
+    }
+    pub fn with_roughness(&mut self, roughness: f32) -> Self{
+        self.roughness = roughness;
         *self
     }
 
@@ -126,6 +130,7 @@ pub struct World {
     pub file_path: Option<String>,
     pub max_scale: i32
 }
+#[allow(unused)]
 impl World {
     pub fn new() -> Self{
         let world_indexer = LinearIndexer3D::new(12, 12, false);
